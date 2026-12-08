@@ -181,7 +181,7 @@ public class EffectEditScreen extends Screen {
     }
 
     // 通用显示字段：自定义文本、颜色、指针开关；由各类型编辑界面调用
-    int buildCustomDisplayFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+    public int buildCustomDisplayFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.effect.custom_display_text"), font)); y += rowHeight;
         customDisplayTextEdit = new EditBox(font, centerX - totalWidth / 2, y, totalWidth, rowHeight,
@@ -1040,8 +1040,8 @@ public class EffectEditScreen extends Screen {
         return name != null ? Component.literal(name) : Component.literal(spellId);
     }
 
-    // 保存按钮；由各类型编辑界面在字段渲染完后调用
-    void saveButton(int centerX, int y, int totalWidth, int rowHeight) {
+    // 保存按钮；各类型编辑界面在字段渲染完后调用。外部自定义编辑器也用它收尾，必须在 init() 内调用
+    public void saveButton(int centerX, int y, int totalWidth, int rowHeight) {
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.save"), b -> {
             EffectEntry effect = createEffect();
             if (effect != null) { onSave.accept(effect); assert minecraft != null; minecraft.setScreen(returnTo); }

@@ -16,8 +16,8 @@ import java.util.List;
 // 对外扩展入口：效果类型、条件类型、额外槽位来源都只从这里注册；需要客户端界面的注册见 VseClientApi
 public final class VseApi {
 
-    // 接口版本号，供外部 mod 做兼容判断
-    public static final int API_VERSION = 1;
+    // 接口版本号，供外部 mod 做兼容判断；2 起包含 VseEditorApi 的编辑器入口
+    public static final int API_VERSION = 2;
 
     private VseApi() {}
 
