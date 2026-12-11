@@ -58,13 +58,15 @@ public class BiomeListScreen extends Screen {
         cached.stream()
                 .sorted(ResourceLocation::compareNamespaced)
                 .forEach(loc -> {
-                    if (!filter.isEmpty() && !SearchUtil.contains(loc.toString(), filter)) return;
-
                     String translationKey = "biome." + loc.getNamespace() + "." + loc.getPath();
                     Component displayName = Component.translatable(translationKey);
                     if (displayName.getString().equals(translationKey)) {
                         displayName = Component.literal(loc.toString());
                     }
+                    // 搜索同时命中显示名和 id：显示的是中文名时，只匹配 id 等于搜不到自己看到的东西
+                    if (!filter.isEmpty()
+                            && !SearchUtil.contains(displayName.getString(), filter)
+                            && !SearchUtil.contains(loc.toString(), filter)) return;
                     list.addEntry(new ScrollableSelectionList.Entry(displayName, loc, null));
                 });
     }

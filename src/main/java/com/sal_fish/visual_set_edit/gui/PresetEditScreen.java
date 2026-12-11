@@ -2,12 +2,12 @@ package com.sal_fish.visual_set_edit.gui;
 
 import com.sal_fish.visual_set_edit.data.Preset;
 import com.sal_fish.visual_set_edit.data.SetPhase;
+import com.sal_fish.visual_set_edit.lang.VseLang;
 import com.sal_fish.visual_set_edit.network.VsePacketHandler;
 import com.sal_fish.visual_set_edit.network.C2SUpdatePresetPacket;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
@@ -18,7 +18,7 @@ public class PresetEditScreen extends Screen {
     private final Preset preset;
     private final List<Preset> allPresets;
     private final Screen parent;
-    private EditBox nameEdit;
+    private LocalizedTextField nameField;
     private int selectedPhase = -1;
     private boolean showTooltip;
     private int phaseScrollOffset = 0;
@@ -33,7 +33,7 @@ public class PresetEditScreen extends Screen {
     }
 
     public PresetEditScreen(Preset preset, List<Preset> allPresets, Screen parent) {
-        super(Component.translatable("visual_set_edit.gui.preset_edit.title", preset.fallbackName));
+        super(Component.translatable("visual_set_edit.gui.preset_edit.title", preset.displayText()));
         this.preset = preset;
         this.allPresets = allPresets;
         this.parent = parent;
@@ -43,14 +43,17 @@ public class PresetEditScreen extends Screen {
     @Override
     protected void init() {
         int x = width / 2 - 120;
-        nameEdit = new EditBox(font, x, 35, 240, 20, Component.translatable("visual_set_edit.gui.name"));
-        nameEdit.setMaxLength(5201314);
-        nameEdit.setValue(preset.fallbackName != null ? preset.fallbackName : "");
-        addRenderableWidget(nameEdit);
+        // 名称：模式（纯文本/本地化）+ 输入框 + 语言（键/en_us/zh_cn/...）
+        if (nameField == null) {
+            nameField = new LocalizedTextField(this::addRenderableWidget,
+                    preset, "preset", Component.translatable("visual_set_edit.gui.name"));
+        }
+        // 比其它按钮宽一些，保证输入框还有可用宽度
+        nameField.build(font, width / 2, 35, 300, 20);
 
         // 添加阶段
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.add_phase"), b -> {
-            preset.fallbackName = nameEdit.getValue();
+            nameField.commit();
             SetPhase phase = new SetPhase();
             phase.fallbackName = Component.translatable("visual_set_edit.gui.phase_added", preset.phases.size() + 1).getString();
             preset.phases.add(phase);
@@ -60,7 +63,7 @@ public class PresetEditScreen extends Screen {
         // 编辑选中阶段
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.edit_selected"), b -> {
             if (selectedPhase >= 0 && selectedPhase < preset.phases.size()) {
-                preset.fallbackName = nameEdit.getValue();
+                nameField.commit();
                 assert minecraft != null;
                 minecraft.setScreen(new PhaseEditScreen(preset, selectedPhase, this));
             }
@@ -68,7 +71,7 @@ public class PresetEditScreen extends Screen {
 
         // 删除选中阶段
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.delete_selected"), b -> {
-            preset.fallbackName = nameEdit.getValue();
+            nameField.commit();
             if (selectedPhase >= 0 && selectedPhase < preset.phases.size()) {
                 preset.phases.remove(selectedPhase);
                 if (selectedPhase >= preset.phases.size()) selectedPhase = preset.phases.size() - 1;
@@ -77,7 +80,7 @@ public class PresetEditScreen extends Screen {
 
         // 返回按钮
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.back"), b -> {
-            preset.fallbackName = nameEdit.getValue();
+            nameField.commit();
             preset.showTooltip = showTooltip;
             assert minecraft != null;
             minecraft.setScreen(parent);
@@ -85,8 +88,10 @@ public class PresetEditScreen extends Screen {
 
         // 保存到服务器
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.save_to_server"), b -> {
-            preset.fallbackName = nameEdit.getValue();
+            nameField.commit();
             preset.showTooltip = showTooltip;
+            // 本地化译文攒在内存里，保存套装时统一落盘
+            VseLang.flush();
             VsePacketHandler.INSTANCE.sendToServer(new C2SUpdatePresetPacket(allPresets));
         }).pos(x, 110).size(240, 20).build());
 
@@ -105,7 +110,7 @@ public class PresetEditScreen extends Screen {
         // 编辑自定义提示
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.edit_tooltip"),
                 b -> {
-                    preset.fallbackName = nameEdit.getValue();
+                    nameField.commit();
                     assert minecraft != null;
                     minecraft.setScreen(new TooltipEditScreen(preset, this));
                 }).pos(x, 160).size(240, 20).build());
@@ -115,7 +120,7 @@ public class PresetEditScreen extends Screen {
     public void render(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partial) {
         renderBackground(graphics);
         super.render(graphics, mouseX, mouseY, partial);
-        graphics.drawCenteredString(font, Component.translatable("visual_set_edit.gui.preset_edit.title", preset.fallbackName), width / 2, 10, 0xFFFFFF);
+        graphics.drawCenteredString(font, Component.translatable("visual_set_edit.gui.preset_edit.title", preset.displayText()), width / 2, 10, 0xFFFFFF);
 
         int maxVisible = getMaxVisiblePhases();
         int maxOffset = Math.max(0, preset.phases.size() - maxVisible);
@@ -126,7 +131,7 @@ public class PresetEditScreen extends Screen {
         for (int i = phaseScrollOffset; i < end; i++) {
             SetPhase phase = preset.phases.get(i);
             int color = i == selectedPhase ? 0xFFAA00 : 0xAAAAAA;
-            graphics.drawString(font, phase.fallbackName + " (" + phase.requiredCount + ")", PHASE_LIST_X_START, y, color);
+            graphics.drawString(font, phase.displayText() + " (" + phase.requiredCount + ")", PHASE_LIST_X_START, y, color);
             y += PHASE_LIST_ROW_HEIGHT;
         }
 
@@ -167,7 +172,7 @@ public class PresetEditScreen extends Screen {
 
     @Override
     public void onClose() {
-        preset.fallbackName = nameEdit.getValue();
+        nameField.commit();
         preset.showTooltip = showTooltip;
         assert minecraft != null;
         minecraft.setScreen(parent);

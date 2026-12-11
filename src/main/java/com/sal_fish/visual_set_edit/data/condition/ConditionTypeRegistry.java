@@ -23,9 +23,11 @@ public final class ConditionTypeRegistry {
         register("environment", EnvironmentCondition.class, () -> true);
         register("player_state", PlayerStateCondition.class, () -> true);
         register("inventory", InventoryCondition.class, () -> true);
+        register("enchantment", EnchantmentCondition.class, () -> true);
         register("iron_spell", IronSpellCondition.class, () -> true);
         register("attribute", AttributeCondition.class, () -> true);
         register("scoreboard", ScoreboardCondition.class, () -> true);
+        register("range", RangeCondition.class, () -> true);
         register("composite", CompositeCondition.class, () -> true);
     }
 

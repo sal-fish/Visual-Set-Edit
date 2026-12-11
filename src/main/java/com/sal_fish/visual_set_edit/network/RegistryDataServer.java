@@ -28,6 +28,10 @@ public class RegistryDataServer {
                 Registry<Structure> reg = server.registryAccess().registryOrThrow(Registries.STRUCTURE);
                 ids.addAll(reg.keySet());
             }
+            case "structure_tag" -> {
+                Registry<Structure> reg = server.registryAccess().registryOrThrow(Registries.STRUCTURE);
+                reg.getTagNames().forEach(tagKey -> ids.add(tagKey.location()));
+            }
         }
         ids.sort(Comparator.comparing(ResourceLocation::toString));
         return ids;

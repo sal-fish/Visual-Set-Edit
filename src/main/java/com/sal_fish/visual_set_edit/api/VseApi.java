@@ -5,6 +5,7 @@ import com.sal_fish.visual_set_edit.data.condition.ConditionFieldRegistry;
 import com.sal_fish.visual_set_edit.data.condition.ConditionTypeRegistry;
 import com.sal_fish.visual_set_edit.data.effect.AbilityTypeRegistry;
 import com.sal_fish.visual_set_edit.data.effect.EffectTypeRegistry;
+import com.sal_fish.visual_set_edit.data.effect.FormulaRegistry;
 import com.sal_fish.visual_set_edit.gui.ConditionEditorRegistry;
 import com.sal_fish.visual_set_edit.gui.EffectEditorRegistry;
 import com.sal_fish.visual_set_edit.gui.GenericConditionEditor;
@@ -16,8 +17,8 @@ import java.util.List;
 // 对外扩展入口：效果类型、条件类型、额外槽位来源都只从这里注册；需要客户端界面的注册见 VseClientApi
 public final class VseApi {
 
-    // 接口版本号，供外部 mod 做兼容判断；2 起包含 VseEditorApi 的编辑器入口
-    public static final int API_VERSION = 2;
+    // 接口版本号，供外部 mod 做兼容判断；2 起包含 VseEditorApi 的编辑器入口，3 起包含公式注册
+    public static final int API_VERSION = 3;
 
     private VseApi() {}
 
@@ -81,5 +82,21 @@ public final class VseApi {
     // 往已有条件类型（environment / player_state）追加一个字段；校验规则同上
     public static void registerConditionField(ConditionFieldSpec spec) {
         ConditionFieldRegistry.register(spec);
+    }
+
+    // 注册一个公式；id 为空、handler 为 null 或 id 已被占用（含内置 11 种）时直接返回。
+    // 必须在公共端注册，handler 里不要引用客户端类，否则专用服加载会失败
+    public static void registerFormula(FormulaSpec spec) {
+        FormulaRegistry.register(spec);
+    }
+
+    // 当前可用的公式 id 列表，按注册顺序，内置在前
+    public static List<String> formulas() {
+        return FormulaRegistry.availableIds();
+    }
+
+    // 该公式 id 是否已被占用，含内置公式
+    public static boolean isFormulaRegistered(String id) {
+        return FormulaRegistry.contains(id);
     }
 }

@@ -7,6 +7,7 @@ import com.sal_fish.visual_set_edit.data.SlotCondition;
 import com.sal_fish.visual_set_edit.data.condition.Condition;
 import com.sal_fish.visual_set_edit.data.effect.EffectEntry;
 import com.sal_fish.visual_set_edit.integration.IntegrationManager;
+import com.sal_fish.visual_set_edit.lang.VseLang;
 import com.sal_fish.visual_set_edit.network.C2SUpdatePresetPacket;
 import com.sal_fish.visual_set_edit.network.VsePacketHandler;
 import com.sal_fish.visual_set_edit.util.SearchUtil;
@@ -95,7 +96,11 @@ public class PresetListScreen extends Screen {
 
         addRenderableWidget(Button.builder(
                 Component.translatable("visual_set_edit.gui.save_to_server"),
-                b -> VsePacketHandler.INSTANCE.sendToServer(new C2SUpdatePresetPacket(presets))
+                b -> {
+                    // 本地化译文攒在内存里，保存套装时统一落盘
+                    VseLang.flush();
+                    VsePacketHandler.INSTANCE.sendToServer(new C2SUpdatePresetPacket(presets));
+                }
         ).pos(centerX, buttonY + spacing * 2).size(buttonWidth, 20).build());
 
         addRenderableWidget(Button.builder(
@@ -202,7 +207,7 @@ public class PresetListScreen extends Screen {
 
         for (SetPhase phase : p.phases) {
             if (phase == null) continue;
-            if (contains(phaseName(phase), q)) return true;
+            if (contains(phase.displayText(), q)) return true;
             if (contains(phase.fallbackName, q)) return true;
 
             if (phase.slotConditions != null) {
@@ -210,21 +215,21 @@ public class PresetListScreen extends Screen {
                     if (sc == null) continue;
                     if (matchesItemRef(sc.itemId, q)) return true;
                     if (matchesTagRef(sc.tagId, q)) return true;
-                    if (contains(sc.customDisplayText, q)) return true;
+                    if (contains(sc.displayText(), q)) return true;
                 }
             }
             if (phase.effects != null) {
                 for (EffectEntry e : phase.effects) {
                     if (e == null) continue;
                     if (contains(e.type, q)) return true;
-                    if (contains(e.customDisplayText, q)) return true;
+                    if (contains(e.displayText(), q)) return true;
                 }
             }
             if (phase.additionalConditions != null) {
                 for (Condition c : phase.additionalConditions) {
                     if (c == null) continue;
                     if (contains(c.type, q)) return true;
-                    if (contains(c.customDisplayText, q)) return true;
+                    if (contains(c.displayText(), q)) return true;
                 }
             }
         }
@@ -268,18 +273,11 @@ public class PresetListScreen extends Screen {
         return false;
     }
 
-    private static String phaseName(SetPhase phase) {
-        if (phase.translationKey != null && !phase.translationKey.isEmpty()) {
-            return Component.translatable(phase.translationKey, phase.fallbackName).getString();
-        }
-        return phase.fallbackName != null ? phase.fallbackName : "";
-    }
-
     private String getPresetDisplayName(Preset p) {
-        if (p.translationKey != null && !p.translationKey.isEmpty()) {
-            return Component.translatable(p.translationKey, p.fallbackName).getString();
-        }
-        return p.fallbackName != null ? p.fallbackName : Component.translatable("visual_set_edit.gui.unnamed").getString();
+        String name = p.displayText();
+        return (name == null || name.isEmpty())
+                ? Component.translatable("visual_set_edit.gui.unnamed").getString()
+                : name;
     }
 
     @Override

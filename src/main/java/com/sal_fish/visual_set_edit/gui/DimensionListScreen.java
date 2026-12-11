@@ -60,13 +60,15 @@ public class DimensionListScreen extends Screen {
                 .sorted(ResourceLocation::compareNamespaced)
                 .forEach(dimLocation -> {
                     String dimId = dimLocation.toString();
-                    if (!filter.isEmpty() && !SearchUtil.contains(dimId, filter)) return;
-
                     String translationKey = "dimension." + dimLocation.getNamespace() + "." + dimLocation.getPath();
                     Component displayName = Component.translatable(translationKey);
                     if (displayName.getString().equals(translationKey)) {
                         displayName = Component.literal(dimId);
                     }
+                    // 搜索同时命中显示名和 id：显示的是中文名时，只匹配 id 等于搜不到自己看到的东西
+                    if (!filter.isEmpty()
+                            && !SearchUtil.contains(displayName.getString(), filter)
+                            && !SearchUtil.contains(dimId, filter)) return;
                     list.addEntry(new ScrollableSelectionList.Entry(displayName, dimLocation, null));
                 });
     }

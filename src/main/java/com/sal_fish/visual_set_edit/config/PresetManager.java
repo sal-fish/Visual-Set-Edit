@@ -8,9 +8,11 @@ import com.sal_fish.visual_set_edit.data.Preset;
 import com.sal_fish.visual_set_edit.data.SetPhase;
 import com.sal_fish.visual_set_edit.data.ConditionStateCache;
 import com.sal_fish.visual_set_edit.data.SlotCondition;
+import com.sal_fish.visual_set_edit.data.condition.CompositeCondition;
 import com.sal_fish.visual_set_edit.data.condition.Condition;
 import com.sal_fish.visual_set_edit.data.condition.ConditionAdapter;
 import com.sal_fish.visual_set_edit.data.condition.EnvironmentCondition;
+import com.sal_fish.visual_set_edit.data.condition.RangeCondition;
 import com.sal_fish.visual_set_edit.data.effect.EffectEntry;
 import com.sal_fish.visual_set_edit.data.effect.EffectEntryAdapter;
 import net.minecraft.core.registries.Registries;
@@ -165,15 +167,17 @@ public class PresetManager {
                 if (phase.requiredCount <= 0) {
                     isZeroCount = true;
                 }
-                // 检查时间敏感条件
-                boolean hasTimeCondition = false;
+                // 检查需要周期性补评的条件：昼夜时间、脚下方块、区间。这些都不在动态快照哈希里
+                // （区间即使字段在哈希内，也是整数截断，边界带小数时同样不刷新），哈希不变时
+                // 只有 evaluateTimeSensitivePhases 会跑到，不在此登记就会滞后
+                boolean needsPeriodicReeval = false;
                 for (Condition cond : phase.additionalConditions) {
-                    if (cond instanceof EnvironmentCondition env && "TIME".equals(env.field)) {
-                        hasTimeCondition = true;
+                    if (requiresPeriodicReeval(cond)) {
+                        needsPeriodicReeval = true;
                         break;
                     }
                 }
-                if (hasTimeCondition) {
+                if (needsPeriodicReeval) {
                     TIME_SENSITIVE_PHASE_IDS.add(preset.id + ":" + i);
                 }
             }
@@ -220,5 +224,22 @@ public class PresetManager {
                 }
             }
         }
+    }
+
+    // 该条件是否需要每 20 tick 补评一次。组合条件要递归进去，否则被 composite 包一层就会漏掉
+    private static boolean requiresPeriodicReeval(Condition cond) {
+        if (cond instanceof EnvironmentCondition env) {
+            // STRUCTURE 也在这里：快照哈希只含 blockY，横向跨结构边界时原料不变，不补评会滞后
+            return "TIME".equals(env.field) || "ON_BLOCK".equals(env.field) || "STRUCTURE".equals(env.field);
+        }
+        // 区间条件一律补评：字段可能不在快照哈希里（时间、坐标精确值、速度……），
+        // 即使在哈希里也是整数截断，边界带小数时不会触发重算
+        if (cond instanceof RangeCondition) return true;
+        if (cond instanceof CompositeCondition comp && comp.children != null) {
+            for (Condition child : comp.children) {
+                if (requiresPeriodicReeval(child)) return true;
+            }
+        }
+        return false;
     }
 }

@@ -1,9 +1,12 @@
 package com.sal_fish.visual_set_edit.gui;
 
 import com.sal_fish.visual_set_edit.api.AbilitySpec;
+import com.sal_fish.visual_set_edit.api.FormulaParam;
+import com.sal_fish.visual_set_edit.api.FormulaSpec;
 import com.sal_fish.visual_set_edit.data.TargetFilter;
 import com.sal_fish.visual_set_edit.data.effect.*;
 import com.sal_fish.visual_set_edit.integration.IntegrationManager;
+import com.sal_fish.visual_set_edit.lang.TextValue;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
@@ -100,7 +103,7 @@ public class EffectEditScreen extends Screen {
     private String dynamicAttributeId = "";
     private AttributeModifier.Operation dynamicOperation = AttributeModifier.Operation.ADDITION;
     private DynamicAttributeEffectEntry.VariableType dynamicVariable = DynamicAttributeEffectEntry.VariableType.GAME_TIME;
-    private DynamicAttributeEffectEntry.FormulaType dynamicFormula = DynamicAttributeEffectEntry.FormulaType.LINEAR;
+    private String dynamicFormula = FormulaRegistry.defaultId();
     private double[] dynamicCoeffs = {0, 0};
     private String[] dynamicCoeffExprs = new String[0];
     private double dynamicBase = 2.0;
@@ -114,9 +117,9 @@ public class EffectEditScreen extends Screen {
     private EditBox scoreboardObjectiveEdit;
 
     // Custom
-    private String customDisplayText = "";
+    private final TextValue customTextValue = new TextValue();
     private String customColor = "white";
-    private EditBox customDisplayTextEdit;
+    private LocalizedTextField customTextField;
     private EditBox customColorHexEdit;
     private boolean showPointer = true;
 
@@ -143,7 +146,7 @@ public class EffectEditScreen extends Screen {
     }
 
     private void loadFromExisting(EffectEntry existing) {
-        customDisplayText = existing.customDisplayText != null ? existing.customDisplayText : "";
+        customTextValue.loadFrom(existing);
         customColor = existing.customColor != null ? existing.customColor : "white";
         this.showPointer = existing.showPointer;
         effectType = EffectTypeRegistry.contains(existing.type) ? existing.type : EffectTypeRegistry.defaultId();
@@ -162,10 +165,17 @@ public class EffectEditScreen extends Screen {
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.type"), font));
         y += rowHeight;
-        CycleButton<String> typeButton = CycleButton.<String>builder(s -> Component.translatable("visual_set_edit.gui.effect.type." + s))
-                .withValues(types).displayOnlyValue().withInitialValue(effectType)
-                .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                        Component.translatable("visual_set_edit.gui.type"), (btn, val) -> { effectType = val; init(); });
+        // 类型候选会随附属 mod 增长，走列表点选而不是原地循环
+        Button typeButton = Button.builder(
+                        Component.translatable("visual_set_edit.gui.effect.type." + effectType), btn -> {
+                            if (minecraft == null) return;
+                            minecraft.setScreen(new StringListScreen(this,
+                                    Component.translatable("visual_set_edit.gui.type"),
+                                    types,
+                                    s -> Component.translatable("visual_set_edit.gui.effect.type." + s),
+                                    picked -> effectType = picked));
+                        })
+                .pos(centerX - totalWidth / 2, y).size(totalWidth, rowHeight).build();
         addRenderableWidget(typeButton);
         y += rowHeight + spacing;
 
@@ -182,13 +192,17 @@ public class EffectEditScreen extends Screen {
 
     // 通用显示字段：自定义文本、颜色、指针开关；由各类型编辑界面调用
     public int buildCustomDisplayFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
-        addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
+        // 一行要装下「模式 + 输入框 + 语言」，比其它行宽一些
+        int rowWidth = Math.max(totalWidth, 240);
+        addRenderableWidget(new StringWidget(centerX - rowWidth / 2, y, rowWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.effect.custom_display_text"), font)); y += rowHeight;
-        customDisplayTextEdit = new EditBox(font, centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                Component.translatable("visual_set_edit.gui.effect.custom_display_text"));
-        customDisplayTextEdit.setMaxLength(256); customDisplayTextEdit.setValue(customDisplayText);
-        customDisplayTextEdit.setResponder(s -> customDisplayText = s);
-        addRenderableWidget(customDisplayTextEdit); y += rowHeight + spacing;
+        if (customTextField == null) {
+            customTextField = new LocalizedTextField(this::addRenderableWidget,
+                    customTextValue, "effect",
+                    Component.translatable("visual_set_edit.gui.effect.custom_display_text"));
+        }
+        customTextField.build(font, centerX, y, rowWidth, rowHeight);
+        y += rowHeight + spacing;
 
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.effect.custom_color"), font)); y += rowHeight;
@@ -443,22 +457,29 @@ public class EffectEditScreen extends Screen {
         return ext == null ? Map.of() : abilityPanel.collect(ext.fields());
     }
 
+    private static Component triggerDisplay(CommandEffectEntry.Trigger trigger) {
+        return Component.translatable("visual_set_edit.gui.effect.command.trigger." + trigger.name().toLowerCase());
+    }
+
     private int buildCommandFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
         // 触发时机选择
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.effect.command.trigger"), font));
         y += rowHeight;
-        CycleButton<CommandEffectEntry.Trigger> triggerButton = CycleButton.<CommandEffectEntry.Trigger>builder(
-                        t -> Component.translatable("visual_set_edit.gui.effect.command.trigger." + t.name().toLowerCase()))
-                .withValues(CommandEffectEntry.Trigger.values())
-                .displayOnlyValue()
-                .withInitialValue(commandTrigger)
-                .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                        Component.translatable("visual_set_edit.gui.effect.command.trigger"),
-                        (btn, val) -> {
-                            commandTrigger = val;
-                            init();
-                        });
+        // 13 种触发时机，走列表点选
+        List<String> triggerNames = new ArrayList<>();
+        for (CommandEffectEntry.Trigger t : CommandEffectEntry.Trigger.values()) {
+            triggerNames.add(t.name());
+        }
+        Button triggerButton = Button.builder(triggerDisplay(commandTrigger), btn -> {
+                    if (minecraft == null) return;
+                    minecraft.setScreen(new StringListScreen(this,
+                            Component.translatable("visual_set_edit.gui.effect.command.trigger"),
+                            triggerNames,
+                            s -> triggerDisplay(CommandEffectEntry.Trigger.valueOf(s)),
+                            picked -> commandTrigger = CommandEffectEntry.Trigger.valueOf(picked)));
+                })
+                .pos(centerX - totalWidth / 2, y).size(totalWidth, rowHeight).build();
         addRenderableWidget(triggerButton);
         y += rowHeight + spacing;
 
@@ -820,92 +841,35 @@ public class EffectEditScreen extends Screen {
         StringWidget formulaLabel = new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.formula"), font);
         addRenderableWidget(formulaLabel); y += rowHeight;
-        CycleButton<DynamicAttributeEffectEntry.FormulaType> formulaBtn = CycleButton.<DynamicAttributeEffectEntry.FormulaType>builder(
-                        f -> Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.formula." + f.name()))
-                .withValues(DynamicAttributeEffectEntry.FormulaType.values()).displayOnlyValue().withInitialValue(dynamicFormula)
-                .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                        Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.formula"), (btn, val) -> {
-                            dynamicFormula = val;
-                            init();
-                        });
+        // 公式候选同样可能被附属 mod 扩充，走列表点选
+        List<String> formulaList = formulaOptions();
+        Button formulaBtn = Button.builder(FormulaRegistry.displayName(dynamicFormula), btn -> {
+                    if (minecraft == null) return;
+                    minecraft.setScreen(new StringListScreen(this,
+                            Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.formula"),
+                            formulaList,
+                            FormulaRegistry::displayName,
+                            picked -> dynamicFormula = picked));
+                })
+                .pos(centerX - totalWidth / 2, y).size(totalWidth, rowHeight).build();
         addRenderableWidget(formulaBtn);
         y += rowHeight + spacing;
 
         // 系数输入
         coeffEdits.clear();
         suggestors.clear();
-        switch (dynamicFormula) {
-            case LINEAR -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "b", 1);
-                y += rowHeight + spacing;
+        FormulaSpec dynSpec = FormulaRegistry.get(dynamicFormula);
+        List<FormulaParam> dynParams = dynamicParamsOf(dynSpec, dynamicCoeffs.length);
+        int baseBefore = dynSpec != null ? dynSpec.baseRowBefore() : -1;
+        // 越界声明按末尾处理，避免底数行整个丢失
+        if (baseBefore > dynParams.size()) baseBefore = dynParams.size();
+        for (int i = 0; i <= dynParams.size(); i++) {
+            if (i == baseBefore) {
+                y = addDynamicBaseRow(centerX, y, totalWidth, rowHeight, spacing);
             }
-            case QUADRATIC -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "b", 1);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 2);
-                y += rowHeight + spacing;
-            }
-            case EXPONENTIAL, LOGARITHMIC -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                // 底数
-                addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                        Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.base"), font));
-                y += rowHeight;
-                EditBox baseEdit = new EditBox(font, centerX - totalWidth / 2, y, totalWidth, rowHeight, Component.literal("base"));
-                baseEdit.setMaxLength(5201314);
-                baseEdit.setValue(!dynamicBaseExpr.isEmpty() ? dynamicBaseExpr : String.valueOf(dynamicBase));
-                baseEdit.setResponder(s -> {
-                    String trimmed = s.trim();
-                    dynamicBaseExpr = trimmed;
-                    try { dynamicBase = Double.parseDouble(trimmed); } catch (Exception ignored) {}
-                });
-                addRenderableWidget(baseEdit);
-                suggestors.add(new PlaceholderSuggestor(baseEdit));
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 1);
-                y += rowHeight + spacing;
-            }
-            case POWER -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "k", 1);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 2);
-                y += rowHeight + spacing;
-            }
-            case STEP -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "b", 1);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 2);
-                y += rowHeight + spacing;
-            }
-            case SIGMOID -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "b", 1);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 2);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "d", 3);
-                y += rowHeight + spacing;
-            }
-            case SINE, TRIANGLE, SQUARE, SAWTOOTH -> {
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "a", 0);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "T", 1);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "p", 2);
-                y += rowHeight + spacing;
-                addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, "c", 3);
-                y += rowHeight + spacing;
-            }
+            if (i == dynParams.size()) break;
+            addCoeffEdit(centerX, y, totalWidth, rowHeight, spacing, dynParams.get(i), i);
+            y += rowHeight + spacing;
         }
 
         // 裁剪范围
@@ -965,10 +929,11 @@ public class EffectEditScreen extends Screen {
         return y;
     }
 
-    private void addCoeffEdit(int centerX, int y, int totalWidth, int rowHeight, int spacing, String label, int index) {
+    private void addCoeffEdit(int centerX, int y, int totalWidth, int rowHeight, int spacing, FormulaParam param, int index) {
+        Component label = param.label();
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, 20, rowHeight,
-                Component.literal(label + ":"), font));
-        EditBox edit = new EditBox(font, centerX - totalWidth / 2 + 22, y, totalWidth - 22, rowHeight, Component.literal(label));
+                label.copy().append(":"), font));
+        EditBox edit = new EditBox(font, centerX - totalWidth / 2 + 22, y, totalWidth - 22, rowHeight, label);
         edit.setMaxLength(5201314);
         // 反填优先表达式字段（玩家填过 %属性id% 或算式则原样显示），否则用数值字段
         String expr = index < dynamicCoeffExprs.length ? dynamicCoeffExprs[index] : null;
@@ -1002,6 +967,44 @@ public class EffectEditScreen extends Screen {
         addRenderableWidget(edit);
         coeffEdits.add(edit);
         suggestors.add(new PlaceholderSuggestor(edit));
+    }
+
+    // 底数行：仅声明了 baseRowBefore 的公式会出现，插入位置由该值决定
+    private int addDynamicBaseRow(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.base"), font));
+        y += rowHeight;
+        EditBox baseEdit = new EditBox(font, centerX - totalWidth / 2, y, totalWidth, rowHeight, Component.literal("base"));
+        baseEdit.setMaxLength(5201314);
+        baseEdit.setValue(!dynamicBaseExpr.isEmpty() ? dynamicBaseExpr : String.valueOf(dynamicBase));
+        baseEdit.setResponder(s -> {
+            String trimmed = s.trim();
+            dynamicBaseExpr = trimmed;
+            try { dynamicBase = Double.parseDouble(trimmed); } catch (Exception ignored) {}
+        });
+        addRenderableWidget(baseEdit);
+        suggestors.add(new PlaceholderSuggestor(baseEdit));
+        y += rowHeight + spacing;
+        return y;
+    }
+
+    // 下拉候选；当前值不在注册表里（附属 mod 被移除）时保留一项，避免静默改掉存档数据
+    private List<String> formulaOptions() {
+        List<String> ids = new ArrayList<>(FormulaRegistry.availableIds());
+        if (!ids.contains(dynamicFormula)) {
+            ids.add(dynamicFormula);
+        }
+        return ids;
+    }
+
+    // 公式已注册时用它的参数表；未注册时按现有系数个数生成占位，保证能编辑且不改动数据
+    private static List<FormulaParam> dynamicParamsOf(FormulaSpec spec, int existingCoeffs) {
+        if (spec != null) return spec.params();
+        List<FormulaParam> placeholders = new ArrayList<>(Math.max(existingCoeffs, 0));
+        for (int i = 0; i < existingCoeffs; i++) {
+            placeholders.add(FormulaParam.of("p" + i));
+        }
+        return placeholders;
     }
 
     private Component getDynamicAttributeButtonText() {
@@ -1092,7 +1095,7 @@ public class EffectEditScreen extends Screen {
         EffectEditorRegistry.Editor editor = EffectEditorRegistry.get(effectType);
         EffectEntry e = editor != null ? editor.create(this) : null;
         if (e != null) {
-            e.customDisplayText = customDisplayTextEdit != null ? customDisplayTextEdit.getValue() : customDisplayText;
+            customTextValue.applyTo(e);
             e.customColor = customColor;
             e.showPointer = showPointer;
         }
@@ -1186,7 +1189,7 @@ public class EffectEditScreen extends Screen {
         return font;
     }
 
-    void attachField(AbstractWidget widget) {
+    public void attachField(AbstractWidget widget) {
         addRenderableWidget(widget);
     }
 
@@ -1332,7 +1335,8 @@ public class EffectEditScreen extends Screen {
                 screen.dynamicAttributeId = dynAttr.attributeId != null ? dynAttr.attributeId : "";
                 screen.dynamicOperation = dynAttr.operation;
                 screen.dynamicVariable = dynAttr.variableType;
-                screen.dynamicFormula = dynAttr.formulaType;
+                screen.dynamicFormula = (dynAttr.formulaType != null && !dynAttr.formulaType.isBlank())
+                        ? dynAttr.formulaType : FormulaRegistry.defaultId();
                 screen.dynamicCoeffs = dynAttr.coefficients != null ? dynAttr.coefficients.clone() : new double[]{0, 0};
                 screen.dynamicCoeffExprs = dynAttr.coeffExpressions != null ? dynAttr.coeffExpressions.clone() : new String[0];
                 screen.dynamicBase = dynAttr.base;

@@ -7,6 +7,7 @@ import com.sal_fish.visual_set_edit.config.ScoreboardObjectiveManager;
 import com.sal_fish.visual_set_edit.config.VseConfig;
 import com.sal_fish.visual_set_edit.event.SetEventHandler;
 import com.sal_fish.visual_set_edit.integration.IntegrationManager;
+import com.sal_fish.visual_set_edit.lang.VseLang;
 import com.sal_fish.visual_set_edit.network.ConditionStateSyncServer;
 import com.sal_fish.visual_set_edit.network.S2COpenGuiPacket;
 import com.sal_fish.visual_set_edit.network.S2CSyncPresetsPacket;
@@ -55,6 +56,8 @@ public class VisualSetEdit {
         VsePacketHandler.register();
         IntegrationManager.initCompat();
         ScoreboardObjectiveManager.load();
+        // config/visual_set_edit/lang：本地化编辑器写在这里，缺文件就先建空表
+        VseLang.ensureDefaults();
 
         if (IntegrationManager.isCuriosLoaded()) {
             CuriosItemMappingManager.load();

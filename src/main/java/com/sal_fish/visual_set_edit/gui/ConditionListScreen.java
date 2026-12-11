@@ -123,7 +123,8 @@ public class ConditionListScreen extends Screen {
         protected void init() {
             int y = 40;
             for (SetPhase phase : phases) {
-                String name = phase.fallbackName != null ? phase.fallbackName : "Phase";
+                String name = phase.displayText();
+                if (name == null || name.isEmpty()) name = "Phase";
                 addRenderableWidget(Button.builder(Component.literal(name), btn -> {
                     onSelect.accept(phase);
                     if (minecraft != null) minecraft.setScreen(parent);

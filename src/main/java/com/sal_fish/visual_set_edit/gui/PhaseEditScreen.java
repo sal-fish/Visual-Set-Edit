@@ -27,8 +27,8 @@ public class PhaseEditScreen extends Screen {
     private final Preset preset;
     private final int phaseIndex;
     private final Screen parent;
-    private EditBox nameEdit;
     private EditBox countEdit;
+    private LocalizedTextField nameField;
     private final List<SlotCondition> slotConditions = new ArrayList<>();
     private final Map<SlotCondition, EditBox> tagEditMap = new HashMap<>();
 
@@ -45,8 +45,8 @@ public class PhaseEditScreen extends Screen {
     private SetPhase getPhase() { return preset.phases.get(phaseIndex); }
 
     private void saveNameAndCount() {
-        if (nameEdit != null) {
-            getPhase().fallbackName = nameEdit.getValue();
+        if (nameField != null) {
+            nameField.commit();
         }
         if (countEdit != null) {
             try {
@@ -74,10 +74,12 @@ public class PhaseEditScreen extends Screen {
         // 固定头部
         addRenderableWidget(new StringWidget(leftX, y, 40, rowHeight,
                 Component.translatable("visual_set_edit.gui.name"), font));
-        nameEdit = new EditBox(font, leftX + 45, y, controlWidth, rowHeight,
-                Component.translatable("visual_set_edit.gui.name"));
-        nameEdit.setValue(phase.fallbackName != null ? phase.fallbackName : "");
-        addRenderableWidget(nameEdit);
+        // 阶段名：模式（纯文本/本地化）+ 输入框 + 语言（键/en_us/zh_cn/...）
+        if (nameField == null) {
+            nameField = new LocalizedTextField(this::addRenderableWidget,
+                    phase, "phase", Component.translatable("visual_set_edit.gui.name"));
+        }
+        nameField.build(font, leftX + 45 + controlWidth / 2, y, controlWidth, rowHeight);
         y += rowHeight + smallSpacing;
 
         addRenderableWidget(new StringWidget(leftX, y, 40, rowHeight,
@@ -262,11 +264,8 @@ public class PhaseEditScreen extends Screen {
             Button customDescButton = Button.builder(Component.literal("✎"), btn -> {
                 saveNameAndCount();
                 assert minecraft != null;
-                minecraft.setScreen(new TextInputScreen(this, cond.customDisplayText != null ? cond.customDisplayText : "", newText -> {
-                    cond.customDisplayText = newText;
-                    minecraft.setScreen(this);
-                    init();
-                }));
+                // 支持纯文本 / 本地化两种模式；返回时父屏 init() 会重刷按钮文字
+                minecraft.setScreen(new TextInputScreen(this, cond, "slot"));
             }).pos(curX, rowY).size(18, rowHeight).build();
             addRenderableWidget(customDescButton);
             curX += 18 + spacingBetween;
@@ -358,7 +357,7 @@ public class PhaseEditScreen extends Screen {
         addRenderableWidget(Button.builder(
                 Component.translatable("visual_set_edit.gui.back"),
                 btn -> {
-                    phase.fallbackName = nameEdit.getValue();
+                    nameField.commit();
                     try {
                         phase.requiredCount = Integer.parseInt(countEdit.getValue());
                     } catch (NumberFormatException ignored) {}
@@ -391,8 +390,10 @@ public class PhaseEditScreen extends Screen {
     }
 
     private Component getSlotItemText(SlotCondition cond) {
-        if (cond.customDisplayText != null && !cond.customDisplayText.isEmpty()) {
-            return Component.literal(cond.customDisplayText);
+        // 自定义描述可能走本地化键，解析后再判断有没有内容
+        String custom = cond.displayText();
+        if (custom != null && !custom.isEmpty()) {
+            return Component.literal(custom);
         }
 
         if (cond.itemId != null && !cond.itemId.isEmpty()) {
@@ -424,7 +425,8 @@ public class PhaseEditScreen extends Screen {
         protected void init() {
             int y = 40;
             for (SetPhase phase : phases) {
-                String name = phase.fallbackName != null ? phase.fallbackName : "Phase";
+                String name = phase.displayText();
+                if (name == null || name.isEmpty()) name = "Phase";
                 addRenderableWidget(Button.builder(Component.literal(name), btn -> {
                     onSelect.accept(phase);
                     if (minecraft != null) minecraft.setScreen(parent);

@@ -3,7 +3,6 @@ package com.sal_fish.visual_set_edit.event;
 import com.sal_fish.visual_set_edit.VisualSetEdit;
 import com.sal_fish.visual_set_edit.api.SlotProvider;
 import com.sal_fish.visual_set_edit.config.PresetManager;
-import com.sal_fish.visual_set_edit.data.NbtMatchRule;
 import com.sal_fish.visual_set_edit.data.Preset;
 import com.sal_fish.visual_set_edit.data.SetPhase;
 import com.sal_fish.visual_set_edit.data.SlotCondition;
@@ -421,7 +420,8 @@ public class SetEventHandler {
     }
 
     private void fullReevaluate(LivingEntity entity) {
-        Set<String> equippedIds = collectEquippedItemIds(entity);
+        PhaseEvalContext ctx = new PhaseEvalContext(entity);
+        Set<String> equippedIds = collectEquippedItemIds(entity, ctx);
         Set<String> candidatePresetIds = new HashSet<>();
         for (String id : equippedIds) candidatePresetIds.addAll(PresetManager.getPresetIdsForItem(id));
 
@@ -430,7 +430,7 @@ public class SetEventHandler {
 
         List<ActiveSetTracker.ActivePhase> newPhases;
         if (candidatePresetIds.isEmpty()) {
-            newPhases = evaluateAllPresets(entity);
+            newPhases = evaluateAllPresets(entity, ctx);
         } else {
             newPhases = new ArrayList<>();
             for (String pid : candidatePresetIds) {
@@ -438,7 +438,7 @@ public class SetEventHandler {
                 if (preset == null) continue;
                 for (int i = 0; i < preset.phases.size(); i++) {
                     SetPhase phase = preset.phases.get(i);
-                    if (isPhaseActive(entity, phase)) {
+                    if (isPhaseActive(entity, phase, ctx)) {
                         newPhases.add(new ActiveSetTracker.ActivePhase(preset.id, i, phase));
                     }
                 }
@@ -455,6 +455,7 @@ public class SetEventHandler {
         Set<String> timeSensitiveIds = PresetManager.TIME_SENSITIVE_PHASE_IDS;
         if (timeSensitiveIds.isEmpty()) return;
 
+        PhaseEvalContext ctx = new PhaseEvalContext(entity);
         List<ActiveSetTracker.ActivePhase> oldPhases = ActiveSetTracker.getActivePhases(entity);
         List<ActiveSetTracker.ActivePhase> newPhases = new ArrayList<>();
 
@@ -480,7 +481,7 @@ public class SetEventHandler {
             Preset preset = PresetManager.getPresetById(presetId);
             if (preset == null || phaseIndex < 0 || phaseIndex >= preset.phases.size()) continue;
             SetPhase phase = preset.phases.get(phaseIndex);
-            if (isPhaseActive(entity, phase)) {
+            if (isPhaseActive(entity, phase, ctx)) {
                 newPhases.add(new ActiveSetTracker.ActivePhase(presetId, phaseIndex, phase));
             }
         }
@@ -506,17 +507,20 @@ public class SetEventHandler {
         boolean flying = entity instanceof ServerPlayer player && player.getAbilities().flying;
         boolean sleeping = entity.isSleeping();
         boolean riding = entity.isPassenger();
+        boolean onFire = entity.isOnFire();
+        boolean inLava = entity.isInLava();
 
         var level = entity.level();
         int dimensionHash = level.dimension().location().hashCode();
-        var biomeHolder = level.getBiome(entity.blockPosition());
+        var pos = entity.blockPosition();
+        var biomeHolder = level.getBiome(pos);
         int biomeHash = biomeHolder.unwrapKey().map(k -> k.location().hashCode()).orElse(0);
-        int blockY = entity.blockPosition().getY();
+        int blockY = pos.getY();
         boolean isRaining = level.isRaining();
         boolean isThundering = level.isThundering();
         int moonPhase = level.getMoonPhase();
-        int skyLight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, entity.blockPosition());
-        int blockLight = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, entity.blockPosition());
+        int skyLight = level.getBrightness(net.minecraft.world.level.LightLayer.SKY, pos);
+        int blockLight = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, pos);
         int temperature = (int) (biomeHolder.get().getBaseTemperature() * 100);
 
         int effectHash = 1;
@@ -561,6 +565,8 @@ public class SetEventHandler {
         result = 31 * result + (flying ? 1 : 0);
         result = 31 * result + (sleeping ? 1 : 0);
         result = 31 * result + (riding ? 1 : 0);
+        result = 31 * result + (onFire ? 1 : 0);
+        result = 31 * result + (inLava ? 1 : 0);
         result = 31 * result + dimensionHash;
         result = 31 * result + biomeHash;
         result = 31 * result + blockY;
@@ -668,16 +674,11 @@ public class SetEventHandler {
             for (EffectEntry entry : active.phase().effects) {
                 if (entry instanceof com.sal_fish.visual_set_edit.data.effect.AttributeEffectEntry attr) {
                     if (attr.durationSeconds > 0) continue; // 限时属性由 processTimedAttributes 管理，避免到期后立即补回
-                    attr.ensureUniqueId();
-                    net.minecraft.world.entity.ai.attributes.Attribute attribute = ForgeRegistries.ATTRIBUTES.getValue(
-                            new ResourceLocation(attr.attributeId));
+                    net.minecraft.world.entity.ai.attributes.Attribute attribute = attr.resolvedAttribute();
                     if (attribute != null) {
                         var instance = entity.getAttribute(attribute);
-                        if (instance != null) {
-                            UUID id = UUID.fromString(attr.uniqueId);
-                            if (instance.getModifier(id) == null) {
-                                attr.apply(entity);
-                            }
+                        if (instance != null && instance.getModifier(attr.resolvedUuid()) == null) {
+                            attr.apply(entity);
                         }
                     }
                 }
@@ -686,14 +687,14 @@ public class SetEventHandler {
     }
 
     private SetPhase deepCopyPhase(SetPhase original) {
-        String json = PresetManager.GSON.toJson(original);
-        SetPhase copy = PresetManager.GSON.fromJson(json, SetPhase.class);
+        // 复用内容签名当序列化结果：同一阶段的多次激活不必反复 toJson（签名与 toJson 结果一致）
+        SetPhase copy = PresetManager.GSON.fromJson(original.contentSignature(), SetPhase.class);
         copy.initEffects();
         return copy;
     }
 
     //装备收集与阶段比较
-    private Set<String> collectEquippedItemIds(LivingEntity entity) {
+    private Set<String> collectEquippedItemIds(LivingEntity entity, PhaseEvalContext ctx) {
         Set<String> ids = new HashSet<>();
         addItemId(ids, entity.getItemBySlot(EquipmentSlot.MAINHAND));
         addItemId(ids, entity.getItemBySlot(EquipmentSlot.OFFHAND));
@@ -703,6 +704,16 @@ public class SetEventHandler {
         addItemId(ids, entity.getItemBySlot(EquipmentSlot.FEET));
 
         for (SlotProvider provider : SlotProviderRegistry.all()) {
+            // curios 与 isPhaseActive 共用本次求值的同一份快照，避免一次求值里把 curios 读两遍
+            if (CuriosSlotProvider.ID.equals(provider.id())) {
+                for (List<ItemStack> stacks : ctx.curios().values()) {
+                    if (stacks == null) continue;
+                    for (ItemStack stack : stacks) {
+                        addItemId(ids, stack);
+                    }
+                }
+                continue;
+            }
             try {
                 List<String> slotIds = provider.slotIds(entity);
                 if (slotIds == null) continue;
@@ -727,12 +738,12 @@ public class SetEventHandler {
         if (id != null) ids.add(id.toString());
     }
 
-    private List<ActiveSetTracker.ActivePhase> evaluateAllPresets(LivingEntity entity) {
+    private List<ActiveSetTracker.ActivePhase> evaluateAllPresets(LivingEntity entity, PhaseEvalContext ctx) {
         List<ActiveSetTracker.ActivePhase> newPhases = new ArrayList<>();
         for (Preset preset : PresetManager.getPresets()) {
             for (int i = 0; i < preset.phases.size(); i++) {
                 SetPhase phase = preset.phases.get(i);
-                if (isPhaseActive(entity, phase)) {
+                if (isPhaseActive(entity, phase, ctx)) {
                     newPhases.add(new ActiveSetTracker.ActivePhase(preset.id, i, phase));
                 }
             }
@@ -740,20 +751,50 @@ public class SetEventHandler {
         return newPhases;
     }
 
+    // 一次求值内复用的上下文：curios 背包最多读一次（求值过程中装备不会变）
+    private static final class PhaseEvalContext {
+        private final LivingEntity entity;
+        private Map<String, List<ItemStack>> curiosStacks;
+        private boolean curiosResolved;
+
+        private PhaseEvalContext(LivingEntity entity) {
+            this.entity = entity;
+        }
+
+        Map<String, List<ItemStack>> curios() {
+            if (!curiosResolved) {
+                curiosResolved = true;
+                Map<String, List<ItemStack>> stacks = null;
+                if (IntegrationManager.isCuriosLoaded()) {
+                    try {
+                        stacks = IntegrationManager.getCurios().getAllEquippedStacks(entity);
+                    } catch (Throwable t) {
+                        VseLog.warnOnce("vse.curios.collect", "[VSE] 读取 curios 装备失败", t);
+                    }
+                }
+                curiosStacks = stacks != null ? stacks : Collections.emptyMap();
+            }
+            return curiosStacks;
+        }
+    }
+
     private boolean phasesEqual(List<ActiveSetTracker.ActivePhase> a, List<ActiveSetTracker.ActivePhase> b) {
         if (a.size() != b.size()) return false;
-        Set<String> setA = new HashSet<>();
-        for (var phase : a) setA.add(phase.presetId() + ":" + phase.phaseIndex());
-        for (var phase : b) if (!setA.contains(phase.presetId() + ":" + phase.phaseIndex())) return false;
+        outer:
+        for (var x : a) {
+            for (var y : b) {
+                if (x.phaseIndex() == y.phaseIndex() && Objects.equals(x.presetId(), y.presetId())) continue outer;
+            }
+            return false;
+        }
         return true;
     }
 
     private boolean phasesContentEqual(List<ActiveSetTracker.ActivePhase> a, List<ActiveSetTracker.ActivePhase> b) {
         for (var old : a) {
-            String key = old.presetId() + ":" + old.phaseIndex();
             ActiveSetTracker.ActivePhase match = null;
             for (var n : b) {
-                if ((n.presetId() + ":" + n.phaseIndex()).equals(key)) {
+                if (n.phaseIndex() == old.phaseIndex() && Objects.equals(n.presetId(), old.presetId())) {
                     match = n;
                     break;
                 }
@@ -766,12 +807,13 @@ public class SetEventHandler {
     // 两个 phase 的效果内容是否一致
     private boolean phaseContentMatches(SetPhase a, SetPhase b) {
         if (a == b) return true;
-        return PresetManager.GSON.toJson(a).equals(PresetManager.GSON.toJson(b));
+        // 签名按阶段对象缓存，只有内容真的被改动（重新加载/重置 uniqueId）才会重算
+        return a.contentSignature().equals(b.contentSignature());
     }
 
     //效果重建
     private void recreateEffects(LivingEntity entity) {
-        List<ActiveSetTracker.ActivePhase> newPhases = evaluateAllPresets(entity);
+        List<ActiveSetTracker.ActivePhase> newPhases = evaluateAllPresets(entity, new PhaseEvalContext(entity));
         recreateEffectsFromList(entity, newPhases);
     }
 
@@ -860,34 +902,26 @@ public class SetEventHandler {
         UPDATING.remove(entity.getUUID());
     }
 
-    private boolean isPhaseActive(LivingEntity entity, SetPhase phase) {
-        List<SlotCondition> sortedConditions = new ArrayList<>(phase.slotConditions);
-        sortedConditions.sort(Comparator.comparingInt(cond ->
-                (cond.nbtRule == NbtMatchRule.IGNORE) ? 1 : 0));
+    private boolean isPhaseActive(LivingEntity entity, SetPhase phase, PhaseEvalContext ctx) {
+        // 排序结果按阶段缓存（NBT 优先），不再每次求值都重排一遍
+        List<SlotCondition> sortedConditions = phase.getSortedSlotConditions();
 
         int matched = 0;
-        Map<String, ItemStack> equipment = new HashMap<>();
-        equipment.put("HEAD", entity.getItemBySlot(EquipmentSlot.HEAD));
-        equipment.put("CHEST", entity.getItemBySlot(EquipmentSlot.CHEST));
-        equipment.put("LEGS", entity.getItemBySlot(EquipmentSlot.LEGS));
-        equipment.put("FEET", entity.getItemBySlot(EquipmentSlot.FEET));
-        equipment.put("MAINHAND", entity.getItemBySlot(EquipmentSlot.MAINHAND));
-        equipment.put("OFFHAND", entity.getItemBySlot(EquipmentSlot.OFFHAND));
 
+        // curios 快照按需取，且一次求值内所有阶段共用
         Map<String, List<ItemStack>> curiosStacks = null;
-        if (IntegrationManager.isCuriosLoaded()) {
-            boolean hasCuriosCond = sortedConditions.stream().anyMatch(cond ->
-                    cond.slot.startsWith("curios:") || cond.slot.equals(IModIntegration.ANY_CURIOS_SLOT));
-            if (hasCuriosCond) {
-                curiosStacks = IntegrationManager.getCurios().getAllEquippedStacks(entity);
-            }
+        if (phase.hasCuriosSlotCondition() && IntegrationManager.isCuriosLoaded()) {
+            curiosStacks = ctx.curios();
         }
 
-        Map<String, Set<Integer>> usedIndices = new HashMap<>();
+        // 只有存在需要"占用索引"的条件（curios / 第三方来源）时才分配
+        Map<String, Set<Integer>> usedIndices = null;
 
         for (SlotCondition cond : sortedConditions) {
+            if (cond == null || cond.slot == null) continue;
             String thirdParty = thirdPartyProviderId(cond.slot);
             if (thirdParty != null) {
+                if (usedIndices == null) usedIndices = new HashMap<>();
                 if (matchProviderSlot(entity, thirdParty, cond, usedIndices)) matched++;
             } else if (cond.slot.startsWith("curios:") && IntegrationManager.isCuriosLoaded()) {
                 String realSlotId = cond.slot.substring(7);
@@ -902,8 +936,10 @@ public class SetEventHandler {
                             for (int i = 0; i < slotStacks.size(); i++) {
                                 ItemStack stack = slotStacks.get(i);
                                 if (cond.matches(stack)) {
-                                    boolean used = usedIndices.containsKey(slotId) && usedIndices.get(slotId).contains(i);
+                                    boolean used = usedIndices != null && usedIndices.containsKey(slotId)
+                                            && usedIndices.get(slotId).contains(i);
                                     if (!used) {
+                                        if (usedIndices == null) usedIndices = new HashMap<>();
                                         usedIndices.computeIfAbsent(slotId, k -> new HashSet<>()).add(i);
                                         found = true;
                                         break;
@@ -920,11 +956,13 @@ public class SetEventHandler {
                     for (int i = 0; i < stacks.size(); i++) {
                         ItemStack stack = stacks.get(i);
                         boolean matches = cond.matches(stack);
-                        boolean used = usedIndices.containsKey(realSlotId) && usedIndices.get(realSlotId).contains(i);
+                        boolean used = usedIndices != null && usedIndices.containsKey(realSlotId)
+                                && usedIndices.get(realSlotId).contains(i);
 
                         if (used) continue;
                         if (matches) {
                             found = true;
+                            if (usedIndices == null) usedIndices = new HashMap<>();
                             usedIndices.computeIfAbsent(realSlotId, k -> new HashSet<>()).add(i);
                             break;
                         }
@@ -932,7 +970,7 @@ public class SetEventHandler {
                     if (found) matched++;
                 }
             } else {
-                ItemStack stack = equipment.get(cond.slot);
+                ItemStack stack = equipmentAt(entity, cond.slot);
                 if (cond.matches(stack)) matched++;
             }
         }
@@ -942,6 +980,20 @@ public class SetEventHandler {
             if (!cond.test(entity)) return false;
         }
         return true;
+    }
+
+    // 穿戴槽位直取，替代每次求值现建一张 HashMap
+    private static ItemStack equipmentAt(LivingEntity entity, String slot) {
+        if (slot == null) return ItemStack.EMPTY;
+        return switch (slot) {
+            case "HEAD" -> entity.getItemBySlot(EquipmentSlot.HEAD);
+            case "CHEST" -> entity.getItemBySlot(EquipmentSlot.CHEST);
+            case "LEGS" -> entity.getItemBySlot(EquipmentSlot.LEGS);
+            case "FEET" -> entity.getItemBySlot(EquipmentSlot.FEET);
+            case "MAINHAND" -> entity.getItemBySlot(EquipmentSlot.MAINHAND);
+            case "OFFHAND" -> entity.getItemBySlot(EquipmentSlot.OFFHAND);
+            default -> ItemStack.EMPTY;
+        };
     }
 
     // 非 curios 的注册来源；curios 走原有分支

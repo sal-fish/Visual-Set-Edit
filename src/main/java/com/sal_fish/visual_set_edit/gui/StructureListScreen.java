@@ -59,13 +59,16 @@ public class StructureListScreen extends Screen {
         cached.stream()
                 .sorted(ResourceLocation::compareNamespaced)
                 .forEach(loc -> {
-                    if (!filter.isEmpty() && !SearchUtil.contains(loc.toString(), filter)) return;
-
-                    String translationKey = "visual_set_edit.structure." + loc.getNamespace() + "." + loc.getPath();
+                    // 结构指南针同一套键：结构.<命名空间>.<路径>，路径里的 / 换成 .，这样不用自己写词条
+                    String translationKey = "structure." + loc.getNamespace() + "." + loc.getPath().replace('/', '.');
                     Component displayName = Component.translatable(translationKey);
                     if (displayName.getString().equals(translationKey)) {
                         displayName = Component.literal(loc.toString());
                     }
+                    // 搜索同时命中显示名和 id：显示的是中文名时，只匹配 id 等于搜不到自己看到的东西
+                    if (!filter.isEmpty()
+                            && !SearchUtil.contains(displayName.getString(), filter)
+                            && !SearchUtil.contains(loc.toString(), filter)) return;
                     list.addEntry(new ScrollableSelectionList.Entry(displayName, loc, null));
                 });
     }

@@ -1,6 +1,9 @@
 package com.sal_fish.visual_set_edit.data.effect;
 
 import com.google.gson.annotations.Expose;
+import com.sal_fish.visual_set_edit.api.FormulaContext;
+import com.sal_fish.visual_set_edit.api.FormulaParam;
+import com.sal_fish.visual_set_edit.api.FormulaSpec;
 import com.sal_fish.visual_set_edit.event.ActiveSetTracker;
 import com.sal_fish.visual_set_edit.integration.IntegrationManager;
 import com.sal_fish.visual_set_edit.util.AttributeHelper;
@@ -18,6 +21,9 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.registries.ForgeRegistries;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 public class DynamicAttributeEffectEntry extends EffectEntry {
@@ -33,16 +39,11 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
         POTION_LEVEL
     }
 
-    public enum FormulaType {
-        LINEAR, QUADRATIC, EXPONENTIAL, LOGARITHMIC,
-        POWER, STEP, SIGMOID,
-        SINE, TRIANGLE, SQUARE, SAWTOOTH
-    }
-
     @Expose public String attributeId;
     @Expose public AttributeModifier.Operation operation = AttributeModifier.Operation.ADDITION;
     @Expose public VariableType variableType = VariableType.GAME_TIME;
-    @Expose public FormulaType formulaType = FormulaType.LINEAR;
+    // 公式 id：内置沿用原枚举名（LINEAR 等），外部附属 mod 建议写成 <modid>:<name>
+    @Expose public String formulaType = FormulaRegistry.defaultId();
     @Expose public double[] coefficients;
     @Expose public double base = 2.0;
     @Expose public double clipMinX = Double.NaN;
@@ -59,6 +60,37 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
 
     private transient Long startTick = null;
 
+    // 属性与 UUID 解析缓存：这两个对象每秒每效果都要用一次（含源属性），避免重复 parse
+    private transient String cachedAttributeId;
+    private transient Attribute cachedAttribute;
+    private transient boolean cachedAttributeResolved;
+    private transient String cachedUuidSource;
+    private transient UUID cachedUuid;
+
+    private Attribute resolvedAttribute() {
+        if (!cachedAttributeResolved || !Objects.equals(cachedAttributeId, attributeId)) {
+            cachedAttributeId = attributeId;
+            cachedAttribute = AttributeHelper.resolve(attributeId);
+            cachedAttributeResolved = true;
+        }
+        return cachedAttribute;
+    }
+
+    private UUID resolvedUuid() {
+        ensureUniqueId();
+        if (cachedUuid == null || !uniqueId.equals(cachedUuidSource)) {
+            try {
+                cachedUuid = UUID.fromString(uniqueId);
+            } catch (IllegalArgumentException e) {
+                // 存档里的 uniqueId 被改坏：重建一个，避免整条 tick 抛异常
+                uniqueId = UUID.randomUUID().toString();
+                cachedUuid = UUID.fromString(uniqueId);
+            }
+            cachedUuidSource = uniqueId;
+        }
+        return cachedUuid;
+    }
+
     public DynamicAttributeEffectEntry() {
         this.type = "dynamic_attribute";
         this.uniqueId = UUID.randomUUID().toString();
@@ -71,12 +103,24 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
         }
     }
 
+    // uniqueId 会被 UUID.fromString 解析，格式坏掉会在 tick 里炸；加载时一次性纠正，
+    // 避免运行期各副本各自重建出不同 UUID（那样内容签名永远对不上）
+    private void validateUniqueId() {
+        try {
+            UUID.fromString(uniqueId);
+        } catch (IllegalArgumentException e) {
+            uniqueId = UUID.randomUUID().toString();
+        }
+    }
+
     @Override
     public void initAfterLoad() {
         ensureUniqueId();
-        if (coefficients == null || coefficients.length == 0) {
-            coefficients = new double[]{0, 0};
+        validateUniqueId();
+        if (formulaType == null || formulaType.isBlank()) {
+            formulaType = FormulaRegistry.defaultId();
         }
+        ensureCoefficientLength();
         if (sourceAttributeId == null) {
             sourceAttributeId = "";
         }
@@ -85,6 +129,16 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
         }
         if (sourcePotionId == null) {
             sourcePotionId = "";
+        }
+    }
+
+    // 系数数组按公式参数表补齐；只加长不截断，切回少参公式时已填的值不丢
+    private void ensureCoefficientLength() {
+        int need = FormulaRegistry.paramsOf(formulaType).size();
+        if (coefficients == null) {
+            coefficients = need > 0 ? new double[need] : new double[]{0, 0};
+        } else if (need > coefficients.length) {
+            coefficients = Arrays.copyOf(coefficients, need);
         }
     }
 
@@ -117,10 +171,9 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
     @Override
     public void remove(LivingEntity entity) {
         ensureUniqueId();
-        Attribute attr = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attr = resolvedAttribute();
         if (attr != null) {
-            UUID id = UUID.fromString(uniqueId);
-            AttributeHelper.removeModifier(entity, attr, id);
+            AttributeHelper.removeModifier(entity, attr, resolvedUuid());
         }
         // 写回起始刻，供重载/重建后继续计时；真正取下由 clearWearTimer 清除
         if (variableType == VariableType.EQUIPPED_DURATION && startTick != null) {
@@ -137,15 +190,15 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
     }
 
     public void updateModifier(LivingEntity entity) {
-        Attribute attr = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attr = resolvedAttribute();
         if (attr == null) return;
         double x = getCurrentVariable(entity);
         double y = evaluate(entity, x);
-        UUID id = UUID.fromString(uniqueId);
         boolean isMaxHealth = attr == Attributes.MAX_HEALTH;
         float oldMax = isMaxHealth ? entity.getMaxHealth() : 0;
         float oldHealth = isMaxHealth ? entity.getHealth() : 0;
-        AttributeHelper.applyModifier(entity, attr, id, "VSE Dynamic " + attributeId, y, operation);
+        // 数值没变时 applyModifier 内部会跳过重建（否则每秒都要重算一次属性）；保比例/封顶此时也是空操作
+        AttributeHelper.applyModifier(entity, attr, resolvedUuid(), "VSE Dynamic " + attributeId, y, operation);
         if (isMaxHealth) {
             // 对称保比例：上限被改写时等比缩放血量
             AttributeHelper.preserveHealthRatio(entity, oldMax, oldHealth);
@@ -188,17 +241,12 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
                 if (sourceAttributeId == null || sourceAttributeId.isEmpty()) {
                     raw = 0;
                 } else {
-                    Attribute sourceAttr = ForgeRegistries.ATTRIBUTES.getValue(
-                            new ResourceLocation(sourceAttributeId));
+                    Attribute sourceAttr = AttributeHelper.resolve(sourceAttributeId);
                     if (sourceAttr == null) {
                         raw = 0;
                     } else {
                         AttributeInstance instance = entity.getAttribute(sourceAttr);
-                        if (instance == null) {
-                            raw = 0;
-                        } else {
-                            raw = instance.getValue();
-                        }
+                        raw = instance != null ? instance.getValue() : 0;
                     }
                 }
             }
@@ -244,86 +292,56 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
 
     public double evaluate(LivingEntity entity, double x) {
         if (coefficients == null) return 0;
-        return switch (formulaType) {
-            case LINEAR -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double b = resolveCoeff(entity, 1, 0);
-                yield a * x + b;
-            }
-            case QUADRATIC -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double b = resolveCoeff(entity, 1, 0);
-                double c = resolveCoeff(entity, 2, 0);
-                yield a * x * x + b * x + c;
-            }
-            case EXPONENTIAL -> {
-                double a = resolveCoeff(entity, 0, 1);
-                double c = resolveCoeff(entity, 1, 0);
-                double b = resolveBase(entity);
-                yield a * Math.pow(b, x) + c;
-            }
-            case LOGARITHMIC -> {
-                double a = resolveCoeff(entity, 0, 1);
-                double c = resolveCoeff(entity, 1, 0);
-                double b = resolveBase(entity);
-                if (b <= 0 || b == 1) yield 0;
-                yield a * (Math.log(x) / Math.log(b)) + c;
-            }
-            case POWER -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double k = resolveCoeff(entity, 1, 1);
-                double c = resolveCoeff(entity, 2, 0);
-                yield a * Math.pow(x, k) + c;
-            }
-            case STEP -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double b = resolveCoeff(entity, 1, 1);
-                double c = resolveCoeff(entity, 2, 0);
-                if (b <= 0) yield c;
-                yield a * Math.floor(x / b) + c;
-            }
-            case SIGMOID -> {
-                double a = resolveCoeff(entity, 0, 1);
-                double b = resolveCoeff(entity, 1, 1);
-                double c = resolveCoeff(entity, 2, 0);
-                double d = resolveCoeff(entity, 3, 0);
-                yield a / (1 + Math.exp(-b * (x - c))) + d;
-            }
-            case SINE -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double t = resolveCoeff(entity, 1, 1);
-                double p = resolveCoeff(entity, 2, 0);
-                double c = resolveCoeff(entity, 3, 0);
-                if (t <= 0) yield c;
-                yield a * Math.sin(2 * Math.PI * (x - p) / t) + c;
-            }
-            case TRIANGLE -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double t = resolveCoeff(entity, 1, 1);
-                double p = resolveCoeff(entity, 2, 0);
-                double c = resolveCoeff(entity, 3, 0);
-                if (t <= 0) yield c;
-                yield a * (2 / Math.PI) * Math.asin(Math.sin(2 * Math.PI * (x - p) / t)) + c;
-            }
-            case SQUARE -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double t = resolveCoeff(entity, 1, 1);
-                double p = resolveCoeff(entity, 2, 0);
-                double c = resolveCoeff(entity, 3, 0);
-                if (t <= 0) yield c;
-                double s = Math.sin(2 * Math.PI * (x - p) / t);
-                yield (s >= 0 ? a : -a) + c;
-            }
-            case SAWTOOTH -> {
-                double a = resolveCoeff(entity, 0, 0);
-                double t = resolveCoeff(entity, 1, 1);
-                double p = resolveCoeff(entity, 2, 0);
-                double c = resolveCoeff(entity, 3, 0);
-                if (t <= 0) yield c;
-                double u = (x - p) / t;
-                yield a * (2 * (u - Math.floor(u)) - 1) + c;
-            }
-        };
+        FormulaSpec spec = FormulaRegistry.get(formulaType);
+        // 公式未注册（附属 mod 被移除）时按 0 处理，不抛异常，也不影响同阶段其他效果
+        if (spec == null || spec.handler() == null) return 0;
+        return spec.handler().evaluate(new EvalContext(entity, x, spec));
+    }
+
+    // 把系数解析、底数解析和变量值交给公式处理器，处理器只负责数学部分
+    private final class EvalContext implements FormulaContext {
+
+        private final LivingEntity entity;
+        private final double x;
+        private final FormulaSpec spec;
+
+        private EvalContext(LivingEntity entity, double x, FormulaSpec spec) {
+            this.entity = entity;
+            this.x = x;
+            this.spec = spec;
+        }
+
+        @Override
+        public double x() {
+            return x;
+        }
+
+        @Override
+        public double param(int index) {
+            return paramOr(index, 0);
+        }
+
+        @Override
+        public double paramOr(int index, double def) {
+            List<FormulaParam> params = spec.params();
+            if (index < 0 || index >= params.size()) return def;
+            return resolveCoeff(entity, index, params.get(index).defaultValue());
+        }
+
+        @Override
+        public int paramCount() {
+            return spec.params().size();
+        }
+
+        @Override
+        public double base() {
+            return resolveBase(entity);
+        }
+
+        @Override
+        public LivingEntity entity() {
+            return entity;
+        }
     }
 
     // 系数：优先表达式，未填/失败回落数值字段
@@ -376,7 +394,7 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
 
     @Override
     public String getDisplayText() {
-        Attribute attribute = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attribute = resolvedAttribute();
         String name = attribute != null ? Component.translatable(attribute.getDescriptionId()).getString() : attributeId;
 
         if (Minecraft.getInstance().player != null) {
@@ -385,8 +403,7 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
                 instance = Minecraft.getInstance().player.getAttribute(attribute);
             }
             if (instance != null) {
-                UUID id = UUID.fromString(uniqueId);
-                AttributeModifier mod = instance.getModifier(id);
+                AttributeModifier mod = instance.getModifier(resolvedUuid());
                 if (mod != null) {
                     double currentAmount = mod.getAmount();
                     return Component.translatable("visual_set_edit.gui.effect.dynamic_attribute.current", name, String.format("%.2f", currentAmount)).getString();
@@ -396,7 +413,7 @@ public class DynamicAttributeEffectEntry extends EffectEntry {
 
         String varName;
         if (variableType == VariableType.ATTRIBUTE_VALUE && !sourceAttributeId.isEmpty()) {
-            Attribute sourceAttr = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(sourceAttributeId));
+            Attribute sourceAttr = AttributeHelper.resolve(sourceAttributeId);
             varName = sourceAttr != null
                     ? Component.translatable(sourceAttr.getDescriptionId()).getString()
                     : sourceAttributeId;

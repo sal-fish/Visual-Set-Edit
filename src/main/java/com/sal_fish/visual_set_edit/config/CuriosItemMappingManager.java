@@ -29,6 +29,11 @@ public class CuriosItemMappingManager {
         public final boolean canRemove;
         public final String nbt; // null 或 "" 表示不限 NBT
 
+        // 配置串只在加载时读取，解析结果缓存起来：能力挂载/装备事件里每次重新 parse 太亏。
+        // 该缓存双端共用（单机时同一份对象会被两个线程碰到），用单个 volatile 字段承载"未解析/失败/结果"三态
+        private static final Object PARSE_FAILED = new Object();
+        private volatile Object parsedNbt;
+
         public RegisteredEntry(List<String> slots, boolean canQuickEquip, boolean canRemove, String nbt) {
             this.slots = slots != null ? new ArrayList<>(slots) : new ArrayList<>();
             this.canQuickEquip = canQuickEquip;
@@ -36,15 +41,27 @@ public class CuriosItemMappingManager {
             this.nbt = (nbt != null && !nbt.isEmpty()) ? nbt : null;
         }
 
+        private CompoundTag parsedNbt() {
+            Object cached = parsedNbt;
+            if (cached == null) {
+                CompoundTag tag;
+                try {
+                    tag = TagParser.parseTag(nbt);
+                } catch (Exception e) {
+                    tag = null; // 解析失败：与原来一致，按不匹配处理
+                }
+                cached = tag != null ? tag : PARSE_FAILED;
+                parsedNbt = cached;
+            }
+            return cached == PARSE_FAILED ? null : (CompoundTag) cached;
+        }
+
         public boolean matchesNbt(CompoundTag stackNbt) {
             if (nbt == null) return true;
             if (stackNbt == null) return false;
-            try {
-                CompoundTag required = TagParser.parseTag(nbt);
-                return isSubset(required, stackNbt);
-            } catch (Exception e) {
-                return false;
-            }
+            CompoundTag required = parsedNbt();
+            if (required == null) return false;
+            return isSubset(required, stackNbt);
         }
 
         private static boolean isSubset(CompoundTag required, CompoundTag actual) {

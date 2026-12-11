@@ -1,6 +1,8 @@
 package com.sal_fish.visual_set_edit.gui;
 
 import com.sal_fish.visual_set_edit.data.Preset;
+import com.sal_fish.visual_set_edit.lang.TextValue;
+import com.sal_fish.visual_set_edit.lang.VseLang;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -10,216 +12,184 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.OptionalInt;
+import java.util.Locale;
+import java.util.Map;
 
+/**
+ * 背景故事（tooltip 上方那段文字）编辑屏。
+ * <p>
+ * 一块多行文本框，顶部「纯文本 / 本地化」切换；本地化时右侧出现语言下拉。
+ * 编辑在草稿上做，保存才写回套装，返回会把 pending 译文一起回滚。
+ */
 public class TooltipEditScreen extends Screen {
+    private static final int MARGIN = 20;
+    private static final int ROW = 20;
+    private static final int SPACING = 2;
+    /** 顶部模式按钮行 */
+    private static final int MODE_Y = 40;
+    /** 文本框起始行 */
+    private static final int AREA_Y = MODE_Y + ROW + 4;
+
+    private static final String[] COLOR_CODES = {
+            "§0", "§1", "§2", "§3", "§4", "§5", "§6", "§7",
+            "§8", "§9", "§a", "§b", "§c", "§d", "§e", "§f"
+    };
+    private static final ChatFormatting[] COLOR_FORMATS = {
+            ChatFormatting.BLACK, ChatFormatting.DARK_BLUE, ChatFormatting.DARK_GREEN,
+            ChatFormatting.DARK_AQUA, ChatFormatting.DARK_RED, ChatFormatting.DARK_PURPLE,
+            ChatFormatting.GOLD, ChatFormatting.GRAY, ChatFormatting.DARK_GRAY,
+            ChatFormatting.BLUE, ChatFormatting.GREEN, ChatFormatting.AQUA,
+            ChatFormatting.RED, ChatFormatting.LIGHT_PURPLE, ChatFormatting.YELLOW,
+            ChatFormatting.WHITE
+    };
+    private static final String[] FORMAT_CODES = {"§l", "§o", "§n", "§m", "§r"};
+    private static final String[] FORMAT_KEYS = {
+            "visual_set_edit.gui.format.bold",
+            "visual_set_edit.gui.format.italic",
+            "visual_set_edit.gui.format.underline",
+            "visual_set_edit.gui.format.strikethrough",
+            "visual_set_edit.gui.format.reset"
+    };
+
     private final Preset preset;
     private final Screen parent;
-    private final List<EditBox> lineEdits = new ArrayList<>();
-    private static final int MAX_LINES = 10;
-    private static final int LINE_HEIGHT = 20;
-    private static final int LINE_SPACING = 2;
-    private static final int MARGIN = 20;
+    /** 编辑期草稿：保存才写回套装，返回直接丢掉 */
+    private final TextValue draft;
+    private final Map<String, Map<String, String>> pendingSnapshot;
+
+    private LocalizedTextField field;
+    private TextArea area;
     private EditBox hexColorInput;
-    private Button insertHexButton;
+    private boolean saved;
+    /** 插颜色/格式码后把焦点还给文本框，否则接着打字进不去 */
+    private boolean refocusArea;
 
     public TooltipEditScreen(Preset preset, Screen parent) {
         super(Component.translatable("visual_set_edit.gui.custom_text.edit.title"));
         this.preset = preset;
         this.parent = parent;
+        this.draft = TextValue.of(preset.backgroundStory());
+        this.pendingSnapshot = VseLang.snapshotPending();
     }
 
     @Override
     protected void init() {
-        lineEdits.clear();
-        int startY = 30;
+        int contentW = width - MARGIN * 2;
 
-        // 标题帮助
-        addRenderableWidget(new StringWidget(MARGIN, startY, width - MARGIN * 2, 18,
-                Component.translatable("visual_set_edit.gui.custom_text.edit.help"), font));
-        startY += 22;
+        // 底部按钮行从屏幕底往上排：保存 / 格式 / Hex / 颜色
+        int saveY = height - 26;
+        int formatY = saveY - 24;
+        int hexY = formatY - 24;
+        int perRow = Math.max(1, (contentW + SPACING) / (ROW + SPACING));
+        int colorRows = (COLOR_CODES.length + perRow - 1) / perRow;
+        int colorBlockH = colorRows * (ROW + SPACING) - SPACING;
+        int colorY = hexY - 6 - colorBlockH;
 
-        // 根据已有行数创建编辑框，至少显示 5 行
-        List<String> lines = preset.backgroundStoryLines;
-        int displayLines = Math.max(lines.isEmpty() ? 5 : lines.size(), 5);
-        displayLines = Math.min(displayLines, MAX_LINES);
+        int areaH = Math.max(40, colorY - 8 - AREA_Y);
 
-        for (int i = 0; i < displayLines; i++) {
-            String initialText = i < lines.size() ? lines.get(i) : "";
-            EditBox editBox = new EditBox(font, MARGIN, startY, width - MARGIN * 2, LINE_HEIGHT,
-                    Component.literal("Line " + (i + 1)));
-            editBox.setMaxLength(99999);
-            editBox.setValue(initialText);
-            editBox.setResponder(s -> {});
-            int index = i;
-            editBox.setFocused(false);
-            editBox.setResponder(s -> { /* 不需要实时响应 */ });
-            addRenderableWidget(editBox);
-            lineEdits.add(editBox);
-            startY += LINE_HEIGHT + LINE_SPACING;
+        if (field == null) {
+            field = LocalizedTextField.stacked(this::addRenderableWidget, draft, "story",
+                    Component.translatable("visual_set_edit.gui.custom_text.edit.content"));
         }
+        field.buildStacked(font, MARGIN, MODE_Y, contentW, areaH);
+        area = field.area();
 
-        // 预留一些空间后放置按钮
-        startY += 4;
-
-        // 样式按钮（颜色）
-        int btnY = startY;
-        int btnWidth = 20;
-        int spacing = 2;
+        // 颜色按钮：显示带颜色的方块
         int x = MARGIN;
-
-        // 颜色按钮（显示带颜色的方块）
-        String[] colorCodes = {"§0","§1","§2","§3","§4","§5","§6","§7","§8","§9","§a","§b","§c","§d","§e","§f"};
-        ChatFormatting[] colorFormats = {
-                ChatFormatting.BLACK, ChatFormatting.DARK_BLUE, ChatFormatting.DARK_GREEN,
-                ChatFormatting.DARK_AQUA, ChatFormatting.DARK_RED, ChatFormatting.DARK_PURPLE,
-                ChatFormatting.GOLD, ChatFormatting.GRAY, ChatFormatting.DARK_GRAY,
-                ChatFormatting.BLUE, ChatFormatting.GREEN, ChatFormatting.AQUA,
-                ChatFormatting.RED, ChatFormatting.LIGHT_PURPLE, ChatFormatting.YELLOW,
-                ChatFormatting.WHITE
-        };
-
-        for (int i = 0; i < colorCodes.length; i++) {
-            final String code = colorCodes[i];
-            ChatFormatting formatting = colorFormats[i];
-            Component label = Component.literal("■").withStyle(formatting);
-            addRenderableWidget(Button.builder(label, btn -> {
-                OptionalInt focusIndex = getFocusLineIndex();
-                if (focusIndex.isPresent()) {
-                    EditBox box = lineEdits.get(focusIndex.getAsInt());
-                    String txt = box.getValue();
-                    int cursor = box.getCursorPosition();
-                    String newTxt = txt.substring(0, cursor) + code + txt.substring(cursor);
-                    box.setValue(newTxt);
-                    box.moveCursorTo(cursor + code.length());
-                    box.setFocused(true);
-                }
-            }).pos(x, btnY).size(btnWidth, LINE_HEIGHT).build());
-            x += btnWidth + spacing;
-            if (x + btnWidth > width - MARGIN) {
+        int y = colorY;
+        for (int i = 0; i < COLOR_CODES.length; i++) {
+            final String code = COLOR_CODES[i];
+            Component label = Component.literal("■").withStyle(COLOR_FORMATS[i]);
+            addRenderableWidget(Button.builder(label, btn -> insert(code)).pos(x, y).size(ROW, ROW).build());
+            x += ROW + SPACING;
+            if (x + ROW > width - MARGIN) {
                 x = MARGIN;
-                btnY += LINE_HEIGHT + spacing;
+                y += ROW + SPACING;
             }
         }
 
         // Hex 颜色输入与插入
-        btnY += LINE_HEIGHT + 4; // 换行
-        x = MARGIN;
-
-        addRenderableWidget(new StringWidget(x, btnY, 100, LINE_HEIGHT,
+        addRenderableWidget(new StringWidget(MARGIN, hexY, 100, ROW,
                 Component.translatable("visual_set_edit.gui.custom_text.hex_color"), font));
-        hexColorInput = new EditBox(font, x + 105, btnY, 60, LINE_HEIGHT,
+        hexColorInput = new EditBox(font, MARGIN + 105, hexY, 60, ROW,
                 Component.translatable("visual_set_edit.gui.custom_text.hex_color"));
         hexColorInput.setMaxLength(6); // 只输入 RRGGBB
         hexColorInput.setValue("FF5500");
         addRenderableWidget(hexColorInput);
 
-        insertHexButton = Button.builder(Component.translatable("visual_set_edit.gui.custom_text.insert"),
-                btn -> {
-                    OptionalInt focusIndex = getFocusLineIndex();
-                    if (focusIndex.isPresent()) {
-                        EditBox box = lineEdits.get(focusIndex.getAsInt());
-                        String txt = box.getValue();
-                        int cursor = box.getCursorPosition();
-                        String hex = hexColorInput.getValue();
-                        // 转换为 §x§R§R§G§G§B§B 格式
-                        StringBuilder sb = new StringBuilder();
-                        sb.append("§x");
-                        for (char c : hex.toCharArray()) {
-                            sb.append("§").append(c);
-                        }
-                        String colorCode = sb.toString();
-                        String newTxt = txt.substring(0, cursor) + colorCode + txt.substring(cursor);
-                        box.setValue(newTxt);
-                        box.moveCursorTo(cursor + colorCode.length());
-                        box.setFocused(true);
-                    }
-                }).pos(x + 170, btnY).size(50, LINE_HEIGHT).build();
-        addRenderableWidget(insertHexButton);
-
-        btnY += LINE_HEIGHT + 4; // 换行
-        x = MARGIN;
+        addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.custom_text.insert"),
+                btn -> insert(readHex())).pos(MARGIN + 170, hexY).size(50, ROW).build());
 
         // 格式按钮
-        btnY += LINE_HEIGHT + 4;
-        x = MARGIN;
-        String[] formats = {"§l","§o","§n","§m","§r"};
-        String[] formatKeys = {
-                "visual_set_edit.gui.format.bold",
-                "visual_set_edit.gui.format.italic",
-                "visual_set_edit.gui.format.underline",
-                "visual_set_edit.gui.format.strikethrough",
-                "visual_set_edit.gui.format.reset"
-        };
         int formatBtnWidth = 50;
-        for (int i = 0; i < formats.length; i++) {
-            final String code = formats[i];
-            Component label = Component.translatable(formatKeys[i]);
-            addRenderableWidget(Button.builder(label, btn -> {
-                OptionalInt focusIndex = getFocusLineIndex();
-                if (focusIndex.isPresent()) {
-                    EditBox box = lineEdits.get(focusIndex.getAsInt());
-                    String txt = box.getValue();
-                    int cursor = box.getCursorPosition();
-                    String newTxt = txt.substring(0, cursor) + code + txt.substring(cursor);
-                    box.setValue(newTxt);
-                    box.moveCursorTo(cursor + code.length());
-                    box.setFocused(true);
-                }
-            }).pos(x, btnY).size(formatBtnWidth, LINE_HEIGHT).build());
-            x += formatBtnWidth + spacing;
+        x = MARGIN;
+        for (int i = 0; i < FORMAT_CODES.length; i++) {
+            final String code = FORMAT_CODES[i];
+            Component label = Component.translatable(FORMAT_KEYS[i]);
+            addRenderableWidget(Button.builder(label, btn -> insert(code))
+                    .pos(x, formatY).size(formatBtnWidth, ROW).build());
+            x += formatBtnWidth + SPACING;
         }
 
-        // 清除格式按钮
+        // 清除格式
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.format.clear"),
-                btn -> {
-                    OptionalInt focusIndex = getFocusLineIndex();
-                    if (focusIndex.isPresent()) {
-                        EditBox box = lineEdits.get(focusIndex.getAsInt());
-                        String cleaned = box.getValue().replaceAll("§[0-9a-fk-or]", "");
-                        box.setValue(cleaned);
-                        box.setCursorPosition(Math.min(box.getCursorPosition(), cleaned.length()));
-                        box.setFocused(true);
-                    }
-                }).pos(width - MARGIN - 60, btnY).size(60, LINE_HEIGHT).build());
+                btn -> clearFormats()).pos(width - MARGIN - 60, formatY).size(60, ROW).build());
 
         // 保存与返回
-        btnY += LINE_HEIGHT + 6;
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.save"),
                 btn -> {
-                    List<String> newLines = new ArrayList<>();
-                    for (EditBox edit : lineEdits) {
-                        String text = edit.getValue();
-                        if (!text.isEmpty()) {
-                            newLines.add(text);
-                        }
-                    }
-                    preset.backgroundStoryLines = newLines;
-                    assert minecraft != null;
-                    minecraft.setScreen(parent);
-                }).pos(width / 2 - 105, btnY).size(100, 20).build());
+                    field.commit();
+                    draft.applyTo(preset.backgroundStory());
+                    saved = true;
+                    if (minecraft != null) minecraft.setScreen(parent);
+                }).pos(width / 2 - 105, saveY).size(100, ROW).build());
 
         addRenderableWidget(Button.builder(Component.translatable("visual_set_edit.gui.back"),
                 btn -> {
-                    assert minecraft != null;
-                    minecraft.setScreen(parent);
-                }).pos(width / 2 + 5, btnY).size(100, 20).build());
+                    rollback();
+                    if (minecraft != null) minecraft.setScreen(parent);
+                }).pos(width / 2 + 5, saveY).size(100, ROW).build());
     }
 
-    private OptionalInt getFocusLineIndex() {
-        for (int i = 0; i < lineEdits.size(); i++) {
-            if (lineEdits.get(i).isFocused()) {
-                return OptionalInt.of(i);
-            }
+    /** §x§R§R§G§G§B§B 格式的十六进制颜色码；没输满 6 位就不插 */
+    private String readHex() {
+        String hex = hexColorInput.getValue().trim().toUpperCase(Locale.ROOT);
+        if (hex.length() != 6) return "";
+        StringBuilder sb = new StringBuilder("§x");
+        for (char c : hex.toCharArray()) {
+            sb.append('§').append(c);
         }
-        // 如果没有焦点，默认返回第一行
-        if (!lineEdits.isEmpty()) {
-            lineEdits.get(0).setFocused(true);
-            return OptionalInt.of(0);
+        return sb.toString();
+    }
+
+    // 插到选区开头：选中一段再点颜色，颜色码套在选中文字前面
+    private void insert(String code) {
+        refocusArea = true;
+        if (area == null || code == null || code.isEmpty()) return;
+        area.insertAtSelectionStart(code);
+    }
+
+    // 只清格式码；hex 码整段一起清，避免留下孤儿的 §x
+    private void clearFormats() {
+        if (area == null) return;
+        area.setValue(area.getValue().replaceAll("§x(§[0-9a-fA-F]){6}|§[0-9a-fk-or]", ""));
+        refocusArea = true;
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        boolean handled = super.mouseReleased(mouseX, mouseY, button);
+        // 按钮点击会把焦点抢走，这里再还给文本框
+        if (refocusArea && area != null) {
+            refocusArea = false;
+            setFocused(area);
         }
-        return OptionalInt.empty();
+        return handled;
+    }
+
+    @Override
+    public void tick() {
+        if (hexColorInput != null) hexColorInput.tick();
     }
 
     @Override
@@ -230,9 +200,14 @@ public class TooltipEditScreen extends Screen {
                 width / 2, 10, 0xFFFFFF);
     }
 
+    // 取消：草稿本来就没写回套装，pending 里的半截译文也要一起撤掉
+    private void rollback() {
+        if (!saved) VseLang.restorePending(pendingSnapshot);
+    }
+
     @Override
     public void onClose() {
-        assert minecraft != null;
-        minecraft.setScreen(parent);
+        rollback();
+        if (minecraft != null) minecraft.setScreen(parent);
     }
 }

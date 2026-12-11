@@ -6,6 +6,7 @@ import com.sal_fish.visual_set_edit.data.condition.*;
 import com.sal_fish.visual_set_edit.data.SlotCondition;
 import com.sal_fish.visual_set_edit.data.NbtMatchRule;
 import com.sal_fish.visual_set_edit.integration.IntegrationManager;
+import com.sal_fish.visual_set_edit.lang.TextValue;
 import com.sal_fish.visual_set_edit.util.ExpressionEvaluator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -28,6 +29,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 public class ConditionEditScreen extends Screen {
+
+    // 候选不超过这个数量时保留原地循环按钮，超过改成列表点选
+    private static final int INLINE_OPTION_LIMIT = 6;
     private final Consumer<Condition> onSave;
     private final Screen returnTo;
 
@@ -64,12 +68,41 @@ public class ConditionEditScreen extends Screen {
     private EditBox sbValueEdit;
     private Button selectSbButton;
 
+    // 脚下方块（environment.ON_BLOCK）：模式二选一，BLOCK 用 blockId，TAG 用 blockTagId
+    private String onBlockMode = "BLOCK";
+    private String onBlockId = null;
+    private String onBlockTagId = null;
+    private EditBox onBlockIdEdit, onBlockTagEdit;
+
+    // 结构（environment.STRUCTURE）：模式二选一，STRUCTURE 用 structureId，TAG 用 structureTagId
+    private String structureMode = "STRUCTURE";
+    private String structureId = null;
+    private String structureTagId = null;
+    private EditBox structureIdEdit, structureTagEdit;
+
+    // 区间条件（range）：下限 / 上限是纯数值，比较符只取 EQ（落在区间内）/ NEQ（落在区间外）
+    private String rangeField = "";
+    private String rangeMinRaw = "";
+    private String rangeMaxRaw = "";
+    private EditBox rangeMinEdit, rangeMaxEdit;
+    // 边界只接受数字；允许输入过程中的 "-" / "." 中间态，保存时解析失败按该侧无边界处理
+    private static final java.util.function.Predicate<String> RANGE_NUMBER_ONLY =
+            s -> s.isEmpty() || s.matches("-?\\d*\\.?\\d*");
+
     private EditBox valueEdit, invDurMinEdit, invDurMaxEdit, isValueEdit;
     private Button invSlotButton, invItemButton;
     private EditBox invTagEdit;
 
-    private String conditionCustomDisplayText = "";
-    private EditBox conditionCustomDisplayTextEdit;
+    // 附魔条件（enchantment）：槽位 + 附魔 + 等级 + 比较符，等级 -1 = 任意等级（只判有无）
+    private String enchSlot = "MAINHAND";
+    private String enchantmentId = "";
+    private int enchLevel = -1;
+    private String enchComparator = "EQ";
+    private Button enchSlotButton, enchSelectButton;
+    private EditBox enchLevelEdit;
+
+    private final TextValue conditionTextValue = new TextValue();
+    private LocalizedTextField customTextField;
     private int playerStateEffectAmplifier = -1;  // HAS_EFFECT 条件要求的效果等级（-1 = 任意）
     private EditBox effectLevelEdit;
 
@@ -91,7 +124,7 @@ public class ConditionEditScreen extends Screen {
 
     private void loadFromExisting(Condition c) {
         condType = c.type != null ? c.type : ConditionTypeRegistry.defaultId();
-        conditionCustomDisplayText = c.customDisplayText != null ? c.customDisplayText : "";
+        conditionTextValue.loadFrom(c);
         ConditionEditorRegistry.getOrDefault(condType).loadFrom(this, c);
     }
 
@@ -114,16 +147,17 @@ public class ConditionEditScreen extends Screen {
         y += rowHeight;
         List<String> types = ConditionTypeRegistry.availableIds();
         if (!types.contains(condType)) condType = ConditionTypeRegistry.defaultId();
-        CycleButton<String> typeButton = CycleButton.<String>builder(s ->
-                        Component.translatable("visual_set_edit.gui.condition.type." + s))
-                .withValues(types)
-                .displayOnlyValue()
-                .withInitialValue(condType)
-                .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                        Component.translatable("visual_set_edit.gui.type"), (btn, val) -> {
-                            condType = val;
-                            init();
-                        });
+        // 类型候选会随附属 mod 增长，走列表点选而不是原地循环
+        Button typeButton = Button.builder(
+                        Component.translatable("visual_set_edit.gui.condition.type." + condType), btn -> {
+                            if (minecraft == null) return;
+                            minecraft.setScreen(new StringListScreen(this,
+                                    Component.translatable("visual_set_edit.gui.type"),
+                                    types,
+                                    s -> Component.translatable("visual_set_edit.gui.condition.type." + s),
+                                    picked -> condType = picked));
+                        })
+                .pos(centerX - totalWidth / 2, y).size(totalWidth, rowHeight).build();
         addRenderableWidget(typeButton);
         y += rowHeight + spacing;
 
@@ -155,21 +189,36 @@ public class ConditionEditScreen extends Screen {
             addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
                     Component.translatable("visual_set_edit.gui.condition.field"), font));
             y += rowHeight;
-            CycleButton<String> fieldButton = CycleButton.<String>builder(s -> {
-                        ConditionFieldSpec ext = ConditionFieldRegistry.get(condType, s);
-                        if (ext != null && ext.displayText() != null) return ext.displayText().get();
-                        return Component.translatable("visual_set_edit.gui.condition.field." + condType + "." + s);
+            // 字段候选最多到 19 项（player_state / range），走列表点选
+            Button fieldButton = Button.builder(fieldDisplay(field), btn -> {
+                        if (minecraft == null) return;
+                        minecraft.setScreen(new StringListScreen(this,
+                                Component.translatable("visual_set_edit.gui.condition.field"),
+                                fieldOptions,
+                                this::fieldDisplay,
+                                picked -> field = picked));
                     })
-                    .withValues(fieldOptions)
-                    .displayOnlyValue()
-                    .withInitialValue(field)
-                    .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                            Component.translatable("visual_set_edit.gui.condition.field"), (btn, val) -> {
-                                field = val;
-                                init();
-                            });
+                    .pos(centerX - totalWidth / 2, y).size(totalWidth, rowHeight).build();
             addRenderableWidget(fieldButton);
             y += rowHeight + spacing;
+        }
+
+        // 脚下方块走专用输入区：没有比较符，也没有单一的 value
+        if ("environment".equals(condType) && "ON_BLOCK".equals(field)) {
+            buildOnBlockFields(centerX, y, totalWidth, rowHeight, spacing);
+            return;
+        }
+
+        // 结构同样是二选一（结构 / 结构 Tag），走专用输入区
+        if ("environment".equals(condType) && "STRUCTURE".equals(field)) {
+            buildStructureFields(centerX, y, totalWidth, rowHeight, spacing);
+            return;
+        }
+
+        // 布尔状态字段只有"是 / 否"，没有比较符和数值框
+        if ("player_state".equals(condType) && field != null && PlayerStateCondition.BOOLEAN_FIELDS.contains(field)) {
+            buildBooleanFieldRow(centerX, y, totalWidth, rowHeight, spacing);
+            return;
         }
 
         // 外部注册的字段走独立分支，内置字段逻辑不受影响
@@ -273,8 +322,7 @@ public class ConditionEditScreen extends Screen {
             addRenderableWidget(valueEdit);
             y += rowHeight + spacing;
         } else {
-            boolean needListButton = "DIMENSION".equals(field) || "BIOME".equals(field) || "STRUCTURE".equals(field)
-                    || isHasEffect();
+            boolean needListButton = "DIMENSION".equals(field) || "BIOME".equals(field) || isHasEffect();
             int editWidth = needListButton ? totalWidth - 22 : totalWidth;
 
             valueEdit = new EditBox(font, centerX - totalWidth / 2, y, editWidth, rowHeight,
@@ -312,10 +360,6 @@ public class ConditionEditScreen extends Screen {
                                     if (valueEdit != null) valueEdit.setValue(value);
                                 });
                                 case "BIOME" -> new BiomeListScreen(this, rl -> {
-                                    value = rl.toString();
-                                    if (valueEdit != null) valueEdit.setValue(value);
-                                });
-                                case "STRUCTURE" -> new StructureListScreen(this, rl -> {
                                     value = rl.toString();
                                     if (valueEdit != null) valueEdit.setValue(value);
                                 });
@@ -407,17 +451,28 @@ public class ConditionEditScreen extends Screen {
             if (!options.isEmpty()) {
                 String init = options.contains(value) ? value : options.get(0);
                 value = init;
-                CycleButton<String> optionButton = CycleButton.<String>builder(s -> {
-                            Function<String, Component> renderer = spec.optionRenderer();
-                            return renderer != null ? renderer.apply(s) : Component.literal(s);
-                        })
-                        .withValues(options)
-                        .displayOnlyValue()
-                        .withInitialValue(init)
-                        .create(x, y, totalWidth, rowHeight,
-                                Component.translatable("visual_set_edit.gui.condition.value"),
-                                (btn, val) -> value = val);
-                addRenderableWidget(optionButton);
+                Function<String, Component> renderer = spec.optionRenderer() != null
+                        ? spec.optionRenderer() : Component::literal;
+                // 附属 mod 的选项数量不可控，多了就改列表点选
+                if (options.size() <= INLINE_OPTION_LIMIT) {
+                    CycleButton<String> optionButton = CycleButton.<String>builder(renderer)
+                            .withValues(options)
+                            .displayOnlyValue()
+                            .withInitialValue(init)
+                            .create(x, y, totalWidth, rowHeight,
+                                    Component.translatable("visual_set_edit.gui.condition.value"),
+                                    (btn, val) -> value = val);
+                    addRenderableWidget(optionButton);
+                } else {
+                    Button optionButton = Button.builder(renderer.apply(init), btn -> {
+                                if (minecraft == null) return;
+                                minecraft.setScreen(new StringListScreen(this,
+                                        Component.translatable("visual_set_edit.gui.condition.value"),
+                                        options, renderer, picked -> value = picked));
+                            })
+                            .pos(x, y).size(totalWidth, rowHeight).build();
+                    addRenderableWidget(optionButton);
+                }
             }
             return y + rowHeight + spacing;
         }
@@ -444,6 +499,251 @@ public class ConditionEditScreen extends Screen {
             }
         }
         return y + rowHeight + spacing;
+    }
+
+    //脚下方块（environment 的 ON_BLOCK 字段）
+    // 结构（environment.STRUCTURE）：结构 / 结构 Tag 二选一，与脚下方块同一套布局
+    void buildStructureFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        int x = centerX - totalWidth / 2;
+        int editWidth = totalWidth - 22;
+        // 只构建当前模式的输入行，先让上一轮的框引用失效，避免 responder 误改已移除的控件
+        structureIdEdit = null;
+        structureTagEdit = null;
+
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.structure.mode"), font));
+        y += rowHeight;
+        CycleButton<String> modeButton = CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.condition.structure.mode." + s))
+                .withValues("STRUCTURE", "TAG")
+                .displayOnlyValue()
+                .withInitialValue(structureMode)
+                .create(x, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.condition.structure.mode"), (btn, val) -> {
+                            if (!val.equals(structureMode)) {
+                                // 二选一：切模式直接丢弃另一侧
+                                structureMode = val;
+                                if ("TAG".equals(structureMode)) structureId = null;
+                                else structureTagId = null;
+                                init();
+                            }
+                        });
+        addRenderableWidget(modeButton);
+        y += rowHeight + spacing;
+
+        if ("TAG".equals(structureMode)) {
+            // 结构 tag
+            addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.structure.tag"), font));
+            y += rowHeight;
+            structureTagEdit = new EditBox(font, x, y, editWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.structure.tag"));
+            structureTagEdit.setMaxLength(5201314);
+            structureTagEdit.setValue(structureTagId != null ? structureTagId : "");
+            structureTagEdit.setResponder(s -> structureTagId = s.trim().isEmpty() ? null : s.trim());
+            addRenderableWidget(structureTagEdit);
+            addRenderableWidget(Button.builder(
+                    Component.translatable("visual_set_edit.gui.condition.structure.pick"),
+                    b -> {
+                        assert minecraft != null;
+                        minecraft.setScreen(new StructureTagListScreen(this, tagId -> {
+                            structureTagId = tagId;
+                            if (structureTagEdit != null) structureTagEdit.setValue(tagId);
+                        }));
+                    }).pos(x + editWidth + 2, y).size(20, rowHeight).build());
+        } else {
+            // 结构
+            addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.structure.id"), font));
+            y += rowHeight;
+            structureIdEdit = new EditBox(font, x, y, editWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.structure.id"));
+            structureIdEdit.setMaxLength(5201314);
+            structureIdEdit.setValue(structureId != null ? structureId : "");
+            structureIdEdit.setResponder(s -> structureId = s.trim().isEmpty() ? null : s.trim());
+            addRenderableWidget(structureIdEdit);
+            addRenderableWidget(Button.builder(
+                    Component.translatable("visual_set_edit.gui.condition.structure.pick"),
+                    b -> {
+                        assert minecraft != null;
+                        minecraft.setScreen(new StructureListScreen(this, rl -> {
+                            structureId = rl.toString();
+                            if (structureIdEdit != null) structureIdEdit.setValue(structureId);
+                        }));
+                    }).pos(x + editWidth + 2, y).size(20, rowHeight).build());
+        }
+        y += rowHeight + spacing + 6;
+
+        y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
+    }
+
+    void buildOnBlockFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        int x = centerX - totalWidth / 2;
+        int editWidth = totalWidth - 22;
+        // 只构建当前模式的输入行，先让上一轮的框引用失效，避免 responder 误改已移除的控件
+        onBlockIdEdit = null;
+        onBlockTagEdit = null;
+
+        // 匹配方式：方块 / Tag
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.on_block.mode"), font));
+        y += rowHeight;
+        CycleButton<String> modeButton = CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.condition.on_block.mode." + s))
+                .withValues("BLOCK", "TAG")
+                .displayOnlyValue()
+                .withInitialValue(onBlockMode)
+                .create(x, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.condition.on_block.mode"), (btn, val) -> {
+                            if (!val.equals(onBlockMode)) {
+                                // 二选一：切模式直接丢弃另一侧
+                                onBlockMode = val;
+                                if ("TAG".equals(onBlockMode)) onBlockId = null;
+                                else onBlockTagId = null;
+                                init();
+                            }
+                        });
+        addRenderableWidget(modeButton);
+        y += rowHeight + spacing;
+
+        if ("TAG".equals(onBlockMode)) {
+            // 方块 tag
+            addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.on_block.tag"), font));
+            y += rowHeight;
+            onBlockTagEdit = new EditBox(font, x, y, editWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.on_block.tag"));
+            onBlockTagEdit.setMaxLength(5201314);
+            onBlockTagEdit.setValue(onBlockTagId != null ? onBlockTagId : "");
+            onBlockTagEdit.setResponder(s -> onBlockTagId = s.trim().isEmpty() ? null : s.trim());
+            addRenderableWidget(onBlockTagEdit);
+            addRenderableWidget(Button.builder(
+                    Component.translatable("visual_set_edit.gui.condition.on_block.pick"),
+                    b -> {
+                        assert minecraft != null;
+                        minecraft.setScreen(new BlockTagListScreen(this, tagId -> {
+                            onBlockTagId = tagId;
+                            if (onBlockTagEdit != null) onBlockTagEdit.setValue(tagId);
+                        }));
+                    }).pos(x + editWidth + 2, y).size(20, rowHeight).build());
+        } else {
+            // 方块
+            addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.on_block.block"), font));
+            y += rowHeight;
+            onBlockIdEdit = new EditBox(font, x, y, editWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.on_block.block"));
+            onBlockIdEdit.setMaxLength(5201314);
+            onBlockIdEdit.setValue(onBlockId != null ? onBlockId : "");
+            onBlockIdEdit.setResponder(s -> onBlockId = s.trim().isEmpty() ? null : s.trim());
+            addRenderableWidget(onBlockIdEdit);
+            addRenderableWidget(Button.builder(
+                    Component.translatable("visual_set_edit.gui.condition.on_block.pick"),
+                    b -> {
+                        assert minecraft != null;
+                        minecraft.setScreen(new BlockListScreen(this, rl -> {
+                            onBlockId = rl.toString();
+                            if (onBlockIdEdit != null) onBlockIdEdit.setValue(onBlockId);
+                        }));
+                    }).pos(x + editWidth + 2, y).size(20, rowHeight).build());
+        }
+        y += rowHeight + spacing + 6;
+
+        y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
+    }
+
+    //布尔状态字段：只给「是 / 否」，没有比较符和数值框
+    void buildBooleanFieldRow(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.comparator"), font));
+        y += rowHeight;
+        CycleButton<String> boolButton = CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.condition.comparator." + s))
+                .withValues("EQ", "NEQ")
+                .displayOnlyValue()
+                .withInitialValue("NEQ".equals(comparator) ? "NEQ" : "EQ")
+                .create(centerX - totalWidth / 2, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.condition.comparator"), (btn, val) -> comparator = val);
+        addRenderableWidget(boolButton);
+        y += rowHeight + spacing;
+
+        y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
+    }
+
+    //区间条件
+    void buildRangeFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        int x = centerX - totalWidth / 2;
+        // 两个数值框每次重建都换控件，旧引用必须先失效
+        rangeMinEdit = null;
+        rangeMaxEdit = null;
+
+        List<String> fieldOptions = RangeFieldRegistry.ids();
+        if (!fieldOptions.isEmpty()) {
+            if (rangeField == null || rangeField.isEmpty() || !fieldOptions.contains(rangeField)) {
+                rangeField = fieldOptions.get(0);
+            }
+            addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.condition.field"), font));
+            y += rowHeight;
+            // 19 个字段，走列表点选
+            Button fieldButton = Button.builder(rangeFieldDisplay(rangeField), btn -> {
+                        if (minecraft == null) return;
+                        minecraft.setScreen(new StringListScreen(this,
+                                Component.translatable("visual_set_edit.gui.condition.field"),
+                                fieldOptions,
+                                this::rangeFieldDisplay,
+                                picked -> rangeField = picked));
+                    })
+                    .pos(x, y).size(totalWidth, rowHeight).build();
+            addRenderableWidget(fieldButton);
+            y += rowHeight + spacing;
+        }
+
+        // 比较符只给 == / ≠：等于 = 落在区间内通过，不等于 = 落在区间外通过
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.comparator"), font));
+        y += rowHeight;
+        CycleButton<String> comparatorButton = CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.condition.comparator." + s))
+                .withValues("EQ", "NEQ")
+                .displayOnlyValue()
+                .withInitialValue("NEQ".equals(comparator) ? "NEQ" : "EQ")
+                .create(x, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.condition.comparator"), (btn, val) -> comparator = val);
+        addRenderableWidget(comparatorButton);
+        y += rowHeight + spacing;
+
+        // 下限 / 上限共用一行：左框下限、右框上限。拆成两行会把保存按钮顶出屏幕（本屏没有滚动）
+        int boxGap = 14;
+        int boxWidth = (totalWidth - boxGap) / 2;
+        rangeMinEdit = new EditBox(font, x, y, boxWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.range.min"));
+        rangeMinEdit.setMaxLength(32);
+        rangeMinEdit.setFilter(RANGE_NUMBER_ONLY);
+        rangeMinEdit.setValue(rangeMinRaw);
+        // 空值时的占位提示，填写后不占宽度
+        rangeMinEdit.setHint(Component.translatable("visual_set_edit.gui.condition.range.min"));
+        rangeMinEdit.setResponder(s -> rangeMinRaw = s.trim());
+        addRenderableWidget(rangeMinEdit);
+
+        addRenderableWidget(new StringWidget(x + boxWidth + 1, y, boxGap - 2, rowHeight,
+                Component.literal("~"), font));
+
+        rangeMaxEdit = new EditBox(font, x + boxWidth + boxGap, y, totalWidth - boxWidth - boxGap, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.range.max"));
+        rangeMaxEdit.setMaxLength(32);
+        rangeMaxEdit.setFilter(RANGE_NUMBER_ONLY);
+        rangeMaxEdit.setValue(rangeMaxRaw);
+        rangeMaxEdit.setHint(Component.translatable("visual_set_edit.gui.condition.range.max"));
+        rangeMaxEdit.setResponder(s -> rangeMaxRaw = s.trim());
+        addRenderableWidget(rangeMaxEdit);
+        y += rowHeight + spacing + 6;
+
+        y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
     }
 
     //库存条件
@@ -536,6 +836,86 @@ public class ConditionEditScreen extends Screen {
 
         y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
         saveButton(centerX, y, totalWidth, rowHeight);
+    }
+
+    //附魔条件：槽位 → 附魔 → 等级 → 比较符（等级夹在附魔与比较符之间，符合编辑顺序）
+    void buildEnchantmentFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        int x = centerX - totalWidth / 2;
+
+        // 槽位选择（含 curios 与第三方来源）
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.enchantment.slot"), font));
+        y += rowHeight;
+        enchSlotButton = Button.builder(Component.literal(EnchantmentCondition.slotDisplayName(enchSlot)),
+                btn -> {
+                    assert minecraft != null;
+                    minecraft.setScreen(new SlotSelectionScreen(this, enchSlot, newSlot -> {
+                        enchSlot = newSlot;
+                        enchSlotButton.setMessage(Component.literal(EnchantmentCondition.slotDisplayName(enchSlot)));
+                    }));
+                }).pos(x, y).size(totalWidth, rowHeight).build();
+        addRenderableWidget(enchSlotButton);
+        y += rowHeight + spacing;
+
+        // 附魔选择
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.enchantment.enchantment"), font));
+        y += rowHeight;
+        enchSelectButton = Button.builder(getEnchantmentButtonText(),
+                btn -> {
+                    assert minecraft != null;
+                    minecraft.setScreen(new EnchantmentListScreen(this, rl -> {
+                        enchantmentId = rl.toString();
+                        enchSelectButton.setMessage(getEnchantmentButtonText());
+                    }));
+                }).pos(x, y).size(totalWidth, rowHeight).build();
+        addRenderableWidget(enchSelectButton);
+        y += rowHeight + spacing;
+
+        // 等级：-1 = 任意等级（只判有无）
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.enchantment.level"), font));
+        y += rowHeight;
+        enchLevelEdit = new EditBox(font, x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.enchantment.level"));
+        enchLevelEdit.setMaxLength(5);
+        enchLevelEdit.setFilter(s -> s.isEmpty() || s.matches("-?\\d*"));
+        enchLevelEdit.setValue(String.valueOf(enchLevel));
+        enchLevelEdit.setHint(Component.translatable("visual_set_edit.gui.condition.enchantment.level_hint"));
+        enchLevelEdit.setResponder(s -> {
+            try {
+                enchLevel = Integer.parseInt(s.trim());
+            } catch (Exception ignored) {
+                // 只输入 "-" 这类中间态时保留上一次的有效值
+            }
+        });
+        addRenderableWidget(enchLevelEdit);
+        y += rowHeight + spacing;
+
+        // 比较符
+        addRenderableWidget(new StringWidget(x, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.condition.comparator"), font));
+        y += rowHeight;
+        CycleButton<String> comparatorButton = CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.condition.comparator." + s))
+                .withValues("EQ", "NEQ", "GT", "LT", "GTE", "LTE")
+                .displayOnlyValue()
+                .withInitialValue(enchComparator)
+                .create(x, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.condition.comparator"), (btn, val) -> enchComparator = val);
+        addRenderableWidget(comparatorButton);
+        y += rowHeight + spacing + 6;
+
+        y = buildCustomDisplayField(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
+    }
+
+    private Component getEnchantmentButtonText() {
+        if (enchantmentId == null || enchantmentId.isEmpty()) {
+            return Component.translatable("visual_set_edit.gui.click_select_item");
+        }
+        String name = EnchantmentCondition.enchantmentDisplayName(enchantmentId);
+        return Component.literal(name.isEmpty() ? enchantmentId : name);
     }
 
     //铁魔法条件
@@ -732,15 +1112,17 @@ public class ConditionEditScreen extends Screen {
 
     //自定义显示文本（与效果系统一致，优先于自动生成的描述）
     public int buildCustomDisplayField(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
-        addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, totalWidth, rowHeight,
+        // 一行要装下「模式 + 输入框 + 语言」，比其它行宽一些
+        int rowWidth = Math.max(totalWidth, 240);
+        addRenderableWidget(new StringWidget(centerX - rowWidth / 2, y, rowWidth, rowHeight,
                 Component.translatable("visual_set_edit.gui.condition.custom_display_text"), font));
         y += rowHeight;
-        conditionCustomDisplayTextEdit = new EditBox(font, centerX - totalWidth / 2, y, totalWidth, rowHeight,
-                Component.translatable("visual_set_edit.gui.condition.custom_display_text"));
-        conditionCustomDisplayTextEdit.setMaxLength(256);
-        conditionCustomDisplayTextEdit.setValue(conditionCustomDisplayText);
-        conditionCustomDisplayTextEdit.setResponder(s -> conditionCustomDisplayText = s);
-        addRenderableWidget(conditionCustomDisplayTextEdit);
+        if (customTextField == null) {
+            customTextField = new LocalizedTextField(this::addRenderableWidget,
+                    conditionTextValue, "cond",
+                    Component.translatable("visual_set_edit.gui.condition.custom_display_text"));
+        }
+        customTextField.build(font, centerX, y, rowWidth, rowHeight);
         y += rowHeight + spacing;
         return y;
     }
@@ -769,7 +1151,7 @@ public class ConditionEditScreen extends Screen {
         return font;
     }
 
-    void attachField(AbstractWidget widget) {
+    public void attachField(AbstractWidget widget) {
         addRenderableWidget(widget);
     }
 
@@ -787,6 +1169,16 @@ public class ConditionEditScreen extends Screen {
                 screen.field = env.field;
                 screen.comparator = env.comparator;
                 screen.value = env.value;
+                // 脚下方块：tag 优先推导模式，避免界面显示与求值口径不一致
+                boolean hasTag = env.blockTagId != null && !env.blockTagId.isBlank();
+                screen.onBlockMode = hasTag ? "TAG" : "BLOCK";
+                screen.onBlockId = hasTag ? null : env.blockId;
+                screen.onBlockTagId = hasTag ? env.blockTagId : null;
+                // 结构同理：tag 优先推导模式
+                boolean hasStructTag = env.structureTagId != null && !env.structureTagId.isBlank();
+                screen.structureMode = hasStructTag ? "TAG" : "STRUCTURE";
+                screen.structureId = hasStructTag ? null : env.structureId;
+                screen.structureTagId = hasStructTag ? env.structureTagId : null;
             }
 
             @Override
@@ -796,6 +1188,35 @@ public class ConditionEditScreen extends Screen {
                 e.comparator = screen.comparator;
                 e.value = screen.value; // 天气下拉直接更新了 value 字段
                 if (screen.valueEdit != null) e.value = screen.valueEdit.getValue(); // 覆盖以保证最新值
+                // 脚下方块按模式只写一侧，另一侧保持 null
+                if ("ON_BLOCK".equals(screen.field)) {
+                    // 没有比较关系，落盘不带 value/comparator，避免脏字段
+                    e.value = null;
+                    e.comparator = null;
+                    if ("TAG".equals(screen.onBlockMode)) {
+                        e.blockTagId = screen.onBlockTagId != null && !screen.onBlockTagId.isBlank()
+                                ? screen.onBlockTagId.trim() : null;
+                        e.blockId = null;
+                    } else {
+                        e.blockId = screen.onBlockId != null && !screen.onBlockId.isBlank()
+                                ? screen.onBlockId.trim() : null;
+                        e.blockTagId = null;
+                    }
+                }
+                // 结构同样只写一侧
+                if ("STRUCTURE".equals(screen.field)) {
+                    e.value = null;
+                    e.comparator = null;
+                    if ("TAG".equals(screen.structureMode)) {
+                        e.structureTagId = screen.structureTagId != null && !screen.structureTagId.isBlank()
+                                ? screen.structureTagId.trim() : null;
+                        e.structureId = null;
+                    } else {
+                        e.structureId = screen.structureId != null && !screen.structureId.isBlank()
+                                ? screen.structureId.trim() : null;
+                        e.structureTagId = null;
+                    }
+                }
                 return e;
             }
         });
@@ -822,6 +1243,11 @@ public class ConditionEditScreen extends Screen {
                 p.comparator = screen.comparator;
                 p.value = screen.valueEdit != null ? screen.valueEdit.getValue() : screen.value;
                 p.effectAmplifier = screen.effectLevelEdit != null ? screen.playerStateEffectAmplifier : -1;
+                // 布尔状态字段没有数值：比较符规范成 EQ/NEQ，value 不留残留
+                if (screen.field != null && PlayerStateCondition.BOOLEAN_FIELDS.contains(screen.field)) {
+                    p.comparator = "NEQ".equals(screen.comparator) ? "NEQ" : "EQ";
+                    p.value = null;
+                }
                 return p;
             }
         });
@@ -857,6 +1283,38 @@ public class ConditionEditScreen extends Screen {
                 try { sc.durabilityMaxPercent = Integer.parseInt(screen.invDurMaxEdit.getValue()); } catch (Exception ignored) {}
                 ic.itemCondition = sc;
                 return ic;
+            }
+        });
+
+        ConditionEditorRegistry.register("enchantment", new ConditionEditorRegistry.Editor() {
+            @Override
+            public void buildFields(ConditionEditScreen screen, int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+                screen.buildEnchantmentFields(centerX, y, totalWidth, rowHeight, spacing);
+            }
+
+            @Override
+            public void loadFrom(ConditionEditScreen screen, Condition entry) {
+                if (!(entry instanceof EnchantmentCondition ec)) return;
+                screen.enchSlot = ec.slot != null && !ec.slot.isEmpty() ? ec.slot : "MAINHAND";
+                screen.enchantmentId = ec.enchantmentId != null ? ec.enchantmentId : "";
+                screen.enchLevel = ec.level;
+                screen.enchComparator = ec.comparator != null ? ec.comparator : "EQ";
+            }
+
+            @Override
+            public Condition create(ConditionEditScreen screen) {
+                EnchantmentCondition ec = new EnchantmentCondition();
+                ec.slot = screen.enchSlot;
+                ec.enchantmentId = screen.enchantmentId;
+                ec.level = screen.enchLevel;
+                // 输入框可能停在 "-" 这类中间态，解析失败时沿用最后一次有效值
+                if (screen.enchLevelEdit != null) {
+                    try {
+                        ec.level = Integer.parseInt(screen.enchLevelEdit.getValue().trim());
+                    } catch (Exception ignored) {}
+                }
+                ec.comparator = screen.enchComparator;
+                return ec;
             }
         });
 
@@ -953,6 +1411,36 @@ public class ConditionEditScreen extends Screen {
             }
         });
 
+        ConditionEditorRegistry.register("range", new ConditionEditorRegistry.Editor() {
+            @Override
+            public void buildFields(ConditionEditScreen screen, int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+                screen.buildRangeFields(centerX, y, totalWidth, rowHeight, spacing);
+            }
+
+            @Override
+            public void loadFrom(ConditionEditScreen screen, Condition entry) {
+                if (!(entry instanceof RangeCondition rc)) return;
+                screen.rangeField = rc.field != null ? rc.field : "";
+                screen.comparator = rc.comparator != null ? rc.comparator : "EQ";
+                screen.rangeMinRaw = RangeCondition.formatBound(rc.min);
+                screen.rangeMaxRaw = RangeCondition.formatBound(rc.max);
+            }
+
+            @Override
+            public Condition create(ConditionEditScreen screen) {
+                RangeCondition rc = new RangeCondition();
+                rc.field = screen.rangeField;
+                // 只有「在区间内 / 在区间外」两种语义，其余脏值一律归到 EQ
+                rc.comparator = "NEQ".equals(screen.comparator) ? "NEQ" : "EQ";
+                // 框里可能是输到一半的 "-" / "."，解析失败即当该侧无边界
+                rc.min = RangeCondition.parseBound(
+                        screen.rangeMinEdit != null ? screen.rangeMinEdit.getValue() : screen.rangeMinRaw);
+                rc.max = RangeCondition.parseBound(
+                        screen.rangeMaxEdit != null ? screen.rangeMaxEdit.getValue() : screen.rangeMaxRaw);
+                return rc;
+            }
+        });
+
         ConditionEditorRegistry.register("composite", new ConditionEditorRegistry.Editor() {
             @Override
             public void buildFields(ConditionEditScreen screen, int centerX, int y, int totalWidth, int rowHeight, int spacing) {
@@ -980,9 +1468,7 @@ public class ConditionEditScreen extends Screen {
 
     private Condition applyCustomDisplay(Condition c) {
         if (c != null) {
-            c.customDisplayText = conditionCustomDisplayTextEdit != null
-                    ? conditionCustomDisplayTextEdit.getValue()
-                    : conditionCustomDisplayText;
+            conditionTextValue.applyTo(c);
         }
         return c;
     }
@@ -991,10 +1477,22 @@ public class ConditionEditScreen extends Screen {
         return condType.equals("player_state") && "HAS_EFFECT".equals(field);
     }
 
+    // 字段的显示文本：内置字段走 lang，外部注册字段优先用 FieldSpec 提供的文本。
+    // 按钮和选择屏共用这一处，避免两边各写一套导致显示不一致
+    private Component fieldDisplay(String fieldId) {
+        ConditionFieldSpec ext = ConditionFieldRegistry.get(condType, fieldId);
+        if (ext != null && ext.displayText() != null) return ext.displayText().get();
+        return Component.translatable("visual_set_edit.gui.condition.field." + condType + "." + fieldId);
+    }
+
+    private Component rangeFieldDisplay(String fieldId) {
+        return Component.translatable("visual_set_edit.gui.condition.field.range." + fieldId);
+    }
+
     private List<String> getFieldOptions() {
         List<String> base = switch (condType) {
             case "environment" -> {
-                List<String> options = new ArrayList<>(List.of("LIGHT_SKY", "LIGHT_BLOCK", "DIMENSION", "BIOME", "Y", "WEATHER",
+                List<String> options = new ArrayList<>(List.of("LIGHT_SKY", "LIGHT_BLOCK", "DIMENSION", "BIOME", "STRUCTURE", "Y", "ON_BLOCK", "WEATHER",
                         "MOON_PHASE", "TIME", "TEMPERATURE"));
                 if (IntegrationManager.isL2HostilityLoaded()) {
                     options.add("L2H_CHUNK_DIFFICULTY");
@@ -1003,7 +1501,7 @@ public class ConditionEditScreen extends Screen {
                 yield options;
             }
             case "player_state" -> List.of("HEALTH", "FOOD", "ARMOR", "XP_LEVEL", "HAS_EFFECT",
-                    "FALL_DISTANCE", "SUBMERGED", "SNEAKING", "SPRINTING", "SWIMMING",
+                    "FALL_DISTANCE", "SUBMERGED", "ON_FIRE", "IN_LAVA", "SNEAKING", "SPRINTING", "SWIMMING",
                     "ON_GROUND", "ON_WALL", "FLYING", "SLEEPING", "RIDING","IS_HURT", "TAG");
             default -> List.of();
         };

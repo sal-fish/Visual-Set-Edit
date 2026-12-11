@@ -22,6 +22,9 @@ import java.util.function.Function;
 // FieldSpec 列表的渲染面板，持有字段值并生成控件
 class FieldSpecPanel {
 
+    // 候选不超过这个数量时保留原地循环按钮，超过改成列表点选
+    private static final int INLINE_OPTION_LIMIT = 6;
+
     // 面板宿主需要提供的能力
     interface Host {
         Font textFont();
@@ -129,16 +132,29 @@ class FieldSpecPanel {
                         String init = stringOf(values.get(field.key()), field.defaultValue());
                         if (!options.contains(init)) init = options.get(0);
                         values.put(field.key(), init);
-                        boolean trigger = triggers.contains(field.key());
-                        host.attach(CycleButton.<String>builder(optionRendererOf(field))
-                                .withValues(options)
-                                .displayOnlyValue()
-                                .withInitialValue(init)
-                                .create(x, y, totalWidth, rowHeight, Component.translatable(field.label()),
-                                        (button, value) -> {
-                                            values.put(field.key(), value);
-                                            if (trigger) host.rebuild();
-                                        }));
+                        Function<String, Component> renderer = optionRendererOf(field);
+                        // 少量候选原地循环更快，多了一路点十几次才轮到目标，改走列表点选
+                        if (options.size() <= INLINE_OPTION_LIMIT) {
+                            boolean trigger = triggers.contains(field.key());
+                            host.attach(CycleButton.<String>builder(renderer)
+                                    .withValues(options)
+                                    .displayOnlyValue()
+                                    .withInitialValue(init)
+                                    .create(x, y, totalWidth, rowHeight, Component.translatable(field.label()),
+                                            (button, value) -> {
+                                                values.put(field.key(), value);
+                                                if (trigger) host.rebuild();
+                                            }));
+                        } else {
+                            host.attach(Button.builder(renderer.apply(init), b ->
+                                    Minecraft.getInstance().setScreen(new StringListScreen(
+                                            host.self(),
+                                            Component.translatable(field.label()),
+                                            options,
+                                            renderer,
+                                            picked -> values.put(field.key(), picked))))
+                                    .pos(x, y).size(totalWidth, rowHeight).build());
+                        }
                     }
                 }
                 case PICKER -> {

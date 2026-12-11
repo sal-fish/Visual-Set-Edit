@@ -4,8 +4,12 @@ import com.sal_fish.visual_set_edit.gui.ConditionEditScreen;
 import com.sal_fish.visual_set_edit.gui.ConditionEditorRegistry;
 import com.sal_fish.visual_set_edit.gui.EffectEditScreen;
 import com.sal_fish.visual_set_edit.gui.EffectEditorRegistry;
+import net.minecraft.client.gui.components.AbstractWidget;
+
+import java.util.function.Supplier;
 
 // 自定义编辑器的对外入口：外部 mod 注册效果/条件类型后，用它挂自己的编辑界面。
+// 仅客户端使用；下面所有方法的签名在 API_VERSION 1.x 内保持不变。
 public final class VseEditorApi {
 
     private VseEditorApi() {}
@@ -17,10 +21,29 @@ public final class VseEditorApi {
         EffectEditorRegistry.register(typeId, editor);
     }
 
-    // 注册条件类型的自定义编辑器。
-    // 必须在 VseApi.registerConditionType 之前调用，原因同上。
+    // 懒创建版本：在公共端注册时用这个，避免提前加载客户端界面类
+    public static void registerEffectEditorFactory(String typeId, Supplier<EffectEditorRegistry.Editor> factory) {
+        EffectEditorRegistry.register(typeId, factory);
+    }
+
+    // 注册条件类型的自定义编辑器。必须在 VseApi.registerConditionType 之前调用，原因同上。
     public static void registerConditionEditor(String typeId, ConditionEditorRegistry.Editor editor) {
         ConditionEditorRegistry.register(typeId, editor);
+    }
+
+    // 条件编辑器的懒创建版本
+    public static void registerConditionEditorFactory(String typeId, Supplier<ConditionEditorRegistry.Editor> factory) {
+        ConditionEditorRegistry.register(typeId, factory);
+    }
+
+    // 把控件挂到效果编辑屏上；只能在 Editor.buildFields 内调用
+    public static void addEffectWidget(EffectEditScreen screen, AbstractWidget widget) {
+        screen.attachField(widget);
+    }
+
+    // 把控件挂到条件编辑屏上；只能在 Editor.buildFields 内调用
+    public static void addConditionWidget(ConditionEditScreen screen, AbstractWidget widget) {
+        screen.attachField(widget);
     }
 
     // 在效果编辑屏底部追加"保存"按钮；只能在 Editor.buildFields 内调用

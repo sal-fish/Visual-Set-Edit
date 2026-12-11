@@ -15,16 +15,20 @@ public final class SlotProviderRegistry {
     public static final String ANY_SUFFIX = ":any";
 
     private static final Map<String, SlotProvider> PROVIDERS = new LinkedHashMap<>();
+    // all() 在求值热路径上被调用，这里维护一份不可变快照，避免每次分配新 List
+    private static List<SlotProvider> PROVIDER_SNAPSHOT = List.of();
 
     private SlotProviderRegistry() {}
 
     public static void register(SlotProvider provider) {
         if (provider == null || provider.id() == null || provider.id().isEmpty()) return;
-        PROVIDERS.putIfAbsent(provider.id(), provider);
+        if (PROVIDERS.putIfAbsent(provider.id(), provider) == null) {
+            PROVIDER_SNAPSHOT = List.copyOf(PROVIDERS.values());
+        }
     }
 
     public static List<SlotProvider> all() {
-        return new ArrayList<>(PROVIDERS.values());
+        return PROVIDER_SNAPSHOT;
     }
 
     public static SlotProvider get(String id) {

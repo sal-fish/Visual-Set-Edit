@@ -9,6 +9,7 @@ import com.sal_fish.visual_set_edit.data.SlotCondition;
 import com.sal_fish.visual_set_edit.data.SlotProviderRegistry;
 import com.sal_fish.visual_set_edit.data.condition.Condition;
 import com.sal_fish.visual_set_edit.data.effect.EffectEntry;
+import com.sal_fish.visual_set_edit.lang.VseLang;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -40,6 +41,9 @@ public class TooltipRenderer {
         boolean altDown = Screen.hasAltDown();
         boolean ctrlDown = Screen.hasControlDown();
 
+        // 条件总数每次 tooltip 只算一遍（原来在预设循环里每个预设算一次）；没按 Shift/Ctrl 时不算
+        int stateTotal = -1;
+
         for (int presetIdx = 0; presetIdx < all.size(); presetIdx++) {
             Preset preset = all.get(presetIdx);
             boolean belongs = false;
@@ -53,9 +57,10 @@ public class TooltipRenderer {
             }
             if (!belongs) continue;
 
-            // 背景故事
-            if (!preset.backgroundStoryLines.isEmpty()) {
-                for (String line : preset.backgroundStoryLines) {
+            // 背景故事（本地化时取当前语言译文，取不到回退原文）
+            String story = VseLang.text(preset.backgroundStory());
+            if (!story.isEmpty()) {
+                for (String line : splitStory(story)) {
                     event.getToolTip().add(parseFormattedText(line));
                 }
             }
@@ -65,7 +70,7 @@ public class TooltipRenderer {
             event.getToolTip().add(Component.empty());
             event.getToolTip().add(Component.translatable(
                     "visual_set_edit.tooltip.preset_name",
-                    preset.fallbackName
+                    preset.displayText()
             ).withStyle(ChatFormatting.GOLD));
 
             // Alt：槽位条件
@@ -74,7 +79,7 @@ public class TooltipRenderer {
                     if (!phase.showTooltip) continue;
                     event.getToolTip().add(Component.translatable(
                             "visual_set_edit.tooltip.phase_name",
-                            phase.fallbackName
+                            phase.displayText()
                     ).withStyle(ChatFormatting.YELLOW));
 
                     for (SlotCondition cond : phase.slotConditions) {
@@ -93,7 +98,7 @@ public class TooltipRenderer {
             }
             // Shift 或 Ctrl：显示效果（Ctrl 额外显示条件）
             else if (shiftDown || ctrlDown) {
-                int stateTotal = ConditionStateCache.totalOf(all);
+                if (stateTotal < 0) stateTotal = ConditionStateCache.totalOf(all);
                 for (int phaseIdx = 0; phaseIdx < preset.phases.size(); phaseIdx++) {
                     SetPhase phase = preset.phases.get(phaseIdx);
                     if (!phase.showTooltip) continue;
@@ -102,7 +107,7 @@ public class TooltipRenderer {
                     ChatFormatting color = active ? ChatFormatting.GREEN : ChatFormatting.GRAY;
                     event.getToolTip().add(Component.translatable(
                             "visual_set_edit.tooltip.phase.detail",
-                            phase.fallbackName,
+                            phase.displayText(),
                             matched,
                             phase.requiredCount
                     ).withStyle(color));
@@ -144,6 +149,15 @@ public class TooltipRenderer {
 
     private MutableComponent parseFormattedText(String text) {
         return parseFormattedText(text, Style.EMPTY);
+    }
+
+    // 多行文本按 \n 拆开；末尾空行不带进 tooltip（中间空行保留，用来留间距）
+    private static List<String> splitStory(String text) {
+        List<String> lines = new ArrayList<>(Arrays.asList(text.split("\n", -1)));
+        while (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
+            lines.remove(lines.size() - 1);
+        }
+        return lines;
     }
 
     // baseStyle 作为兜底样式（如效果的自定义颜色），文本内 § 码可覆盖；§r 重置回 baseStyle
@@ -241,12 +255,14 @@ public class TooltipRenderer {
     }
 
     private String getConditionDescription(SlotCondition cond) {
-        if (cond.customDisplayText != null && !cond.customDisplayText.isEmpty()) {
-            return cond.customDisplayText;
+        // 自定义描述可能走本地化键，解析后仍为空再回落到物品/标签 id
+        String custom = cond.displayText();
+        if (custom != null && !custom.isEmpty()) {
+            return custom;
         }
 
         if (cond.tagId != null && !cond.tagId.isEmpty()) {
-            return "tag:" + cond.tagId;
+            return "#" + cond.tagId;
         } else if (cond.itemId != null && !cond.itemId.isEmpty()) {
             ResourceLocation rl = ResourceLocation.tryParse(cond.itemId);
             if (rl != null) {
@@ -257,7 +273,7 @@ public class TooltipRenderer {
             }
             return cond.itemId;
         } else {
-            return "*";
+            return Component.translatable("visual_set_edit.tooltip.cond.slot.any_item").getString();
         }
     }
 

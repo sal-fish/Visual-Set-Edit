@@ -1,6 +1,7 @@
 package com.sal_fish.visual_set_edit.data;
 
 import com.google.gson.annotations.Expose;
+import com.sal_fish.visual_set_edit.lang.Localizable;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
@@ -13,7 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
-public class SlotCondition {
+public class SlotCondition implements Localizable {
     private static final Map<String, CompoundTag> EXACT_NBT_CACHE = new ConcurrentHashMap<>();
 
     public static void clearNbtCache() {
@@ -29,7 +30,34 @@ public class SlotCondition {
     @Expose public int durabilityMaxPercent = 100;
     @Expose public int minCount = 1;
     @Expose public String customDisplayText = "";
+    @Expose public String translationKey;
+    /** null = 老存档，按有没有键推断；false = 明确用纯文本 */
+    @Expose public Boolean localized;
     @Expose public String exactNbt;
+
+    // tagId / itemId 运行时不变（只在加载与 GUI 保存时写），这里缓存解析结果，
+    // 免得客户端 tooltip 每帧、服务端每次求值都重新 parse。字符串本身充当"缓存是否有效"的标记
+    private transient String tagKeySource;
+    private transient TagKey<Item> tagKeyCache;
+    private transient String itemIdSource;
+    private transient ResourceLocation itemRlCache;
+
+    private TagKey<Item> cachedTagKey() {
+        if (!Objects.equals(tagKeySource, tagId)) {
+            ResourceLocation rl = (tagId == null || tagId.isEmpty()) ? null : ResourceLocation.tryParse(tagId);
+            tagKeyCache = rl == null ? null : TagKey.create(Registries.ITEM, rl);
+            tagKeySource = tagId;
+        }
+        return tagKeyCache;
+    }
+
+    private ResourceLocation cachedItemRl() {
+        if (!Objects.equals(itemIdSource, itemId)) {
+            itemRlCache = (itemId == null || itemId.isEmpty()) ? null : ResourceLocation.tryParse(itemId);
+            itemIdSource = itemId;
+        }
+        return itemRlCache;
+    }
 
     public boolean matches(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
@@ -38,17 +66,13 @@ public class SlotCondition {
 
         //Tag 匹配优先
         if (tagId != null && !tagId.isEmpty()) {
-            ResourceLocation tagRl = ResourceLocation.tryParse(tagId);
-            if (tagRl != null) {
-                TagKey<Item> tagKey = TagKey.create(Registries.ITEM, tagRl);
-                if (!stack.is(tagKey)) return false;
-            } else {
-                return false;
-            }
+            TagKey<Item> tagKey = cachedTagKey();
+            if (tagKey == null) return false;
+            if (!stack.is(tagKey)) return false;
         }
         //再itemId 匹配
         else if (itemId != null && !itemId.isEmpty()) {
-            ResourceLocation req = ResourceLocation.tryParse(itemId);
+            ResourceLocation req = cachedItemRl();
             ResourceLocation has = ForgeRegistries.ITEMS.getKey(stack.getItem());
             if (req != null && !req.equals(has)) return false;
         }
@@ -103,5 +127,37 @@ public class SlotCondition {
             EXACT_NBT_CACHE.put(nbt, null);
             return null;
         }
+    }
+
+    // ---- Localizable：槽位描述可以走本地化键 ----
+
+    @Override
+    public String getPlainText() {
+        return customDisplayText;
+    }
+
+    @Override
+    public void setPlainText(String text) {
+        customDisplayText = text;
+    }
+
+    @Override
+    public String getTranslationKey() {
+        return translationKey;
+    }
+
+    @Override
+    public void setTranslationKey(String key) {
+        translationKey = key;
+    }
+
+    @Override
+    public Boolean getLocalizedFlag() {
+        return localized;
+    }
+
+    @Override
+    public void setLocalizedFlag(Boolean flag) {
+        localized = flag;
     }
 }

@@ -5,14 +5,13 @@ import com.sal_fish.visual_set_edit.event.ActiveSetTracker;
 import com.sal_fish.visual_set_edit.util.AttributeHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraftforge.registries.ForgeRegistries;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -25,6 +24,37 @@ public class AttributeEffectEntry extends EffectEntry {
     @Expose public int cooldownSeconds = 0;
 
     private static final ConcurrentHashMap<UUID, List<AttributeEffectEntry>> ORPHANED_TIMED_ATTRS = new ConcurrentHashMap<>();
+
+    // 属性与 UUID 解析缓存：求值热路径上每秒每属性都会用到，避免重复 parse
+    private transient String cachedAttributeId;
+    private transient net.minecraft.world.entity.ai.attributes.Attribute cachedAttribute;
+    private transient boolean cachedAttributeResolved;
+    private transient String cachedUuidSource;
+    private transient UUID cachedUuid;
+
+    public net.minecraft.world.entity.ai.attributes.Attribute resolvedAttribute() {
+        if (!cachedAttributeResolved || !Objects.equals(cachedAttributeId, attributeId)) {
+            cachedAttributeId = attributeId;
+            cachedAttribute = AttributeHelper.resolve(attributeId);
+            cachedAttributeResolved = true;
+        }
+        return cachedAttribute;
+    }
+
+    public UUID resolvedUuid() {
+        ensureUniqueId();
+        if (cachedUuid == null || !uniqueId.equals(cachedUuidSource)) {
+            try {
+                cachedUuid = UUID.fromString(uniqueId);
+            } catch (IllegalArgumentException e) {
+                // 存档里的 uniqueId 被改坏：重建一个，避免整条 tick 抛异常
+                uniqueId = UUID.randomUUID().toString();
+                cachedUuid = UUID.fromString(uniqueId);
+            }
+            cachedUuidSource = uniqueId;
+        }
+        return cachedUuid;
+    }
 
     public static void clearOrphans(UUID uuid) {
         ORPHANED_TIMED_ATTRS.remove(uuid);
@@ -67,9 +97,20 @@ public class AttributeEffectEntry extends EffectEntry {
         }
     }
 
+    // uniqueId 会被 UUID.fromString 解析，格式坏掉会在 tick 里炸；加载时一次性纠正，
+    // 避免运行期各副本各自重建出不同 UUID（那样内容签名永远对不上）
+    private void validateUniqueId() {
+        try {
+            UUID.fromString(uniqueId);
+        } catch (IllegalArgumentException e) {
+            uniqueId = UUID.randomUUID().toString();
+        }
+    }
+
     @Override
     public void initAfterLoad() {
         ensureUniqueId();
+        validateUniqueId();
         if (cooldownSeconds < 0) cooldownSeconds = 0;
     }
 
@@ -166,13 +207,13 @@ public class AttributeEffectEntry extends EffectEntry {
     }
 
     private void applyInternal(LivingEntity entity) {
-        Attribute attr = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attr = resolvedAttribute();
         if (attr == null) return;
-        UUID id = UUID.fromString(uniqueId);
         boolean isMaxHealth = attr == Attributes.MAX_HEALTH;
         float oldMax = isMaxHealth ? entity.getMaxHealth() : 0;
         float oldHealth = isMaxHealth ? entity.getHealth() : 0;
-        AttributeHelper.applyModifier(entity, attr, id, "VSE " + attributeId, amount, operation);
+        // 数值没变时 applyModifier 内部会跳过重建；下面的保比例/封顶在数值没变时本身也是空操作
+        AttributeHelper.applyModifier(entity, attr, resolvedUuid(), "VSE " + attributeId, amount, operation);
         if (isMaxHealth) {
             AttributeHelper.preserveHealthRatio(entity, oldMax, oldHealth);
         } else if (entity.getHealth() > entity.getMaxHealth()) {
@@ -181,13 +222,12 @@ public class AttributeEffectEntry extends EffectEntry {
     }
 
     private void removeModifierQuiet(LivingEntity entity) {
-        Attribute attr = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attr = resolvedAttribute();
         if (attr != null) {
-            UUID id = UUID.fromString(uniqueId);
             boolean isMaxHealth = attr == Attributes.MAX_HEALTH;
             float oldMax = isMaxHealth ? entity.getMaxHealth() : 0;
             float oldHealth = isMaxHealth ? entity.getHealth() : 0;
-            AttributeHelper.removeModifier(entity, attr, id);
+            AttributeHelper.removeModifier(entity, attr, resolvedUuid());
             if (isMaxHealth) {
                 // 对称保比例：摘除后同样按新旧上限等比缩放，避免把健康玩家按失真比例压死、也避免残血白嫖回满
                 AttributeHelper.preserveHealthRatio(entity, oldMax, oldHealth);
@@ -199,7 +239,7 @@ public class AttributeEffectEntry extends EffectEntry {
 
     @Override
     public String getDisplayText() {
-        Attribute attribute = ForgeRegistries.ATTRIBUTES.getValue(new ResourceLocation(attributeId));
+        Attribute attribute = resolvedAttribute();
         String name = attribute != null ? Component.translatable(attribute.getDescriptionId()).getString() : attributeId;
         String valueStr = formatValue(amount, operation);
         if (durationSeconds > 0) {
