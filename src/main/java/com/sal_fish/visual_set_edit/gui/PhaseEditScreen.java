@@ -204,11 +204,7 @@ public class PhaseEditScreen extends Screen {
                             case EXACT -> cond.nbtRule = NbtMatchRule.CUSTOM_KEYS;
                             case CUSTOM_KEYS -> cond.nbtRule = NbtMatchRule.IGNORE;
                         }
-                        // 根据模式清理/保留数据
-                        if (cond.nbtRule == NbtMatchRule.IGNORE) {
-                            cond.exactNbt = null;
-                            cond.nbtKeys = null;
-                        }
+                        // 只切换模式，不销毁已捕获的 NBT 数据：
                         init();
                     }
             ).pos(curX, rowY).size(exactButtonWidth, rowHeight).build();
