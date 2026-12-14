@@ -160,4 +160,11 @@ public class CommandEffectEntry extends EffectEntry {
         String cmdSummary = commands != null && !commands.isEmpty() ? String.join(", ", commands) : "";
         return Component.translatable("visual_set_edit.gui.effect.command.display", triggerName, cmdSummary).getString();
     }
+
+    // 光环等容器内嵌时只显示指令内容，触发时机由容器决定
+    @Override
+    public String getShortDisplayText() {
+        String cmdSummary = commands != null && !commands.isEmpty() ? String.join("; ", commands) : "";
+        return Component.translatable("visual_set_edit.gui.effect.command.display", cmdSummary).getString();
+    }
 }

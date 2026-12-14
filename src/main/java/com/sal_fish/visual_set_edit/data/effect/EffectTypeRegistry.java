@@ -27,6 +27,7 @@ public final class EffectTypeRegistry {
         register("command", CommandEffectEntry.class, () -> true);
         register("dynamic_attribute", DynamicAttributeEffectEntry.class, () -> true);
         register("tag", TagEffectEntry.class, () -> true);
+        register("aura", AuraEffectEntry.class, () -> true);
         register("iron_spell", IronSpellEffectEntry.class, IntegrationManager::isIronSpellsLoaded);
         register("spell_level_boost", SpellLevelBoostEffectEntry.class, IntegrationManager::isIronSpellsLoaded);
         register("slot_count", SlotCountEffectEntry.class, IntegrationManager::isCuriosLoaded);

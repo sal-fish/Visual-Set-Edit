@@ -22,6 +22,11 @@ public abstract class EffectEntry implements Localizable {
     public abstract void remove(LivingEntity entity);
     public abstract String getDisplayText();
 
+    // 短描述：供被其它效果内嵌时拼文案用（如光环 tooltip），默认与完整描述相同
+    public String getShortDisplayText() {
+        return getDisplayText();
+    }
+
     public void initAfterLoad() {}
 
     public void resetUniqueId() {}

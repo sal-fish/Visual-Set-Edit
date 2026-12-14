@@ -126,6 +126,20 @@ public class EffectEditScreen extends Screen {
     //Tag
     private String tagName = "";
 
+    // Aura
+    private String auraPayloadType = "potion";
+    private String auraMode = "CONTINUOUS";
+    private double auraRadius = 4.0;
+    private String auraTargetMode = "ALL";
+    private int auraIntervalSeconds = 1;
+    private ResourceLocation auraMobEffect;
+    private int auraAmplifier = 0;
+    private String auraCommands = "";
+    private String auraEntityTypeIds = "";
+    private String auraEntityTags = "";
+    private EditBox auraPotionIdEdit, auraAmplifierEdit, auraRadiusEdit, auraIntervalEdit;
+    private EditBox auraCommandsEdit, auraEntityTypeIdsEdit, auraEntityTagsEdit;
+
     private EditBox amplifierEdit, durationEdit, cooldownEdit, amountEdit, commandsEdit;
     private Button selectAttributeButton, selectSpellButton;
     private EditBox potionIdEdit;
@@ -929,6 +943,178 @@ public class EffectEditScreen extends Screen {
         return y;
     }
 
+    private int buildAuraFields(int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+        int left = centerX - totalWidth / 2;
+
+        // 载荷类型：药水和指令两种，点一下切换
+        addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.aura.payload_type"), font));
+        y += rowHeight;
+        addRenderableWidget(CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.effect.aura.payload." + s))
+                .withValues("potion", "command").displayOnlyValue().withInitialValue(auraPayloadType)
+                .create(left, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.effect.aura.payload_type"),
+                        (btn, val) -> { auraPayloadType = val; init(); }));
+        y += rowHeight + spacing;
+
+        if ("command".equals(auraPayloadType)) {
+            auraPotionIdEdit = null;
+            auraAmplifierEdit = null;
+
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.commands"), font));
+            y += rowHeight;
+            auraCommandsEdit = new EditBox(font, left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.commands"));
+            auraCommandsEdit.setMaxLength(5201314);
+            auraCommandsEdit.setValue(auraCommands);
+            auraCommandsEdit.setResponder(s -> auraCommands = s);
+            addRenderableWidget(auraCommandsEdit);
+            y += rowHeight + spacing;
+        } else {
+            auraCommandsEdit = null;
+
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.id"), font));
+            y += rowHeight;
+            int editWidth = totalWidth - 22;
+            auraPotionIdEdit = new EditBox(font, left, y, editWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.id"));
+            auraPotionIdEdit.setMaxLength(256);
+            auraPotionIdEdit.setValue(auraMobEffect != null ? auraMobEffect.toString() : "");
+            auraPotionIdEdit.setResponder(s -> {
+                String trimmed = s.trim();
+                auraMobEffect = trimmed.isEmpty() ? null : ResourceLocation.tryParse(trimmed);
+            });
+            addRenderableWidget(auraPotionIdEdit);
+            addRenderableWidget(Button.builder(Component.literal("📦"), btn -> {
+                assert minecraft != null;
+                minecraft.setScreen(new MobEffectListScreen(this, rl -> {
+                    auraMobEffect = rl;
+                    if (auraPotionIdEdit != null) auraPotionIdEdit.setValue(rl.toString());
+                }));
+            }).pos(left + editWidth + 2, y).size(20, rowHeight).build());
+            y += rowHeight + spacing;
+
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.amplifier"), font));
+            y += rowHeight;
+            auraAmplifierEdit = new EditBox(font, left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.amplifier"));
+            auraAmplifierEdit.setMaxLength(5201314);
+            auraAmplifierEdit.setValue(String.valueOf(auraAmplifier));
+            auraAmplifierEdit.setResponder(s -> { try { auraAmplifier = Integer.parseInt(s.trim()); } catch (Exception ignored) {} });
+            addRenderableWidget(auraAmplifierEdit);
+            y += rowHeight + spacing;
+        }
+
+        addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.aura.radius"), font));
+        y += rowHeight;
+        auraRadiusEdit = new EditBox(font, left, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.aura.radius"));
+        auraRadiusEdit.setMaxLength(5201314);
+        auraRadiusEdit.setValue(String.valueOf(auraRadius));
+        auraRadiusEdit.setResponder(s -> { try { auraRadius = Double.parseDouble(s.trim()); } catch (Exception ignored) {} });
+        addRenderableWidget(auraRadiusEdit);
+        y += rowHeight + spacing;
+
+        addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.aura.mode"), font));
+        y += rowHeight;
+        addRenderableWidget(CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.effect.aura.mode." + s))
+                .withValues("CONTINUOUS", "INSTANT")
+                .displayOnlyValue().withInitialValue(auraMode)
+                .create(left, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.effect.aura.mode"),
+                        (btn, val) -> { auraMode = val; init(); }));
+        y += rowHeight + spacing;
+
+        // 只有瞬间模式才需要周期
+        if ("INSTANT".equals(auraMode)) {
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.interval"), font));
+            y += rowHeight;
+            auraIntervalEdit = new EditBox(font, left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.interval"));
+            auraIntervalEdit.setMaxLength(5201314);
+            auraIntervalEdit.setValue(String.valueOf(auraIntervalSeconds));
+            auraIntervalEdit.setResponder(s -> { try { auraIntervalSeconds = Math.max(1, Integer.parseInt(s.trim())); } catch (Exception ignored) {} });
+            addRenderableWidget(auraIntervalEdit);
+            y += rowHeight + spacing;
+        } else {
+            auraIntervalEdit = null;
+        }
+
+        addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                Component.translatable("visual_set_edit.gui.effect.aura.target_mode"), font));
+        y += rowHeight;
+        addRenderableWidget(CycleButton.<String>builder(s ->
+                        Component.translatable("visual_set_edit.gui.effect.aura.target_mode." + s))
+                .withValues(AuraEffectEntry.TARGET_MODES.toArray(new String[0]))
+                .displayOnlyValue().withInitialValue(auraTargetMode)
+                .create(left, y, totalWidth, rowHeight,
+                        Component.translatable("visual_set_edit.gui.effect.aura.target_mode"),
+                        (btn, val) -> { auraTargetMode = val; init(); }));
+        y += rowHeight + spacing;
+
+        auraEntityTypeIdsEdit = null;
+        auraEntityTagsEdit = null;
+
+        if ("ENTITY_ID".equals(auraTargetMode)) {
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.entity_type_ids"), font));
+            y += rowHeight;
+            int idsWidth = totalWidth - 22;
+            auraEntityTypeIdsEdit = new EditBox(font, left, y, idsWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.entity_type_ids"));
+            auraEntityTypeIdsEdit.setMaxLength(5201314);
+            auraEntityTypeIdsEdit.setValue(auraEntityTypeIds);
+            auraEntityTypeIdsEdit.setResponder(s -> auraEntityTypeIds = s);
+            addRenderableWidget(auraEntityTypeIdsEdit);
+            addRenderableWidget(Button.builder(Component.literal("📦"), btn -> {
+                assert minecraft != null;
+                minecraft.setScreen(new EntityTypeListScreen(this, rl -> {
+                    List<String> ids = parseIdList(auraEntityTypeIdsEdit != null
+                            ? auraEntityTypeIdsEdit.getValue() : auraEntityTypeIds);
+                    if (!ids.contains(rl.toString())) ids.add(rl.toString());
+                    auraEntityTypeIds = String.join(", ", ids);
+                    if (auraEntityTypeIdsEdit != null) auraEntityTypeIdsEdit.setValue(auraEntityTypeIds);
+                }));
+            }).pos(left + idsWidth + 2, y).size(20, rowHeight).build());
+            y += rowHeight + spacing;
+        } else if ("ENTITY_TAG".equals(auraTargetMode)) {
+            addRenderableWidget(new StringWidget(left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.entity_tags"), font));
+            y += rowHeight;
+            auraEntityTagsEdit = new EditBox(font, left, y, totalWidth, rowHeight,
+                    Component.translatable("visual_set_edit.gui.effect.aura.entity_tags"));
+            auraEntityTagsEdit.setMaxLength(5201314);
+            auraEntityTagsEdit.setValue(auraEntityTags);
+            auraEntityTagsEdit.setResponder(s -> auraEntityTags = s);
+            addRenderableWidget(auraEntityTagsEdit);
+            y += rowHeight + spacing;
+        }
+
+        y = buildCustomDisplayFields(centerX, y, totalWidth, rowHeight, spacing);
+        saveButton(centerX, y, totalWidth, rowHeight);
+        y += rowHeight + spacing;
+        return y;
+    }
+
+    // 逗号分隔的 id / tag 串转列表，去空去重
+    private static List<String> parseIdList(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty() && !out.contains(trimmed)) out.add(trimmed);
+        }
+        return out;
+    }
+
     private void addCoeffEdit(int centerX, int y, int totalWidth, int rowHeight, int spacing, FormulaParam param, int index) {
         Component label = param.label();
         addRenderableWidget(new StringWidget(centerX - totalWidth / 2, y, 20, rowHeight,
@@ -1389,6 +1575,82 @@ public class EffectEditScreen extends Screen {
                 TagEffectEntry tag = new TagEffectEntry();
                 tag.tagName = screen.tagName;
                 return tag;
+            }
+        });
+
+        EffectEditorRegistry.register("aura", new EffectEditorRegistry.Editor() {
+            @Override
+            public int buildFields(EffectEditScreen screen, int centerX, int y, int totalWidth, int rowHeight, int spacing) {
+                return screen.buildAuraFields(centerX, y, totalWidth, rowHeight, spacing);
+            }
+
+            @Override
+            public void loadFrom(EffectEditScreen screen, EffectEntry entry) {
+                if (!(entry instanceof AuraEffectEntry aura)) return;
+                screen.auraPayloadType = "command".equals(aura.payloadType) ? "command" : "potion";
+                screen.auraMobEffect = null;
+                screen.auraAmplifier = 0;
+                screen.auraCommands = "";
+                if (aura.payload instanceof CommandEffectEntry cmd) {
+                    screen.auraCommands = cmd.commands != null ? String.join("; ", cmd.commands) : "";
+                } else if (aura.payload instanceof PotionEffectEntry pot) {
+                    screen.auraMobEffect = pot.mobEffectId != null && !pot.mobEffectId.isEmpty()
+                            ? ResourceLocation.tryParse(pot.mobEffectId) : null;
+                    screen.auraAmplifier = pot.amplifier;
+                }
+                screen.auraMode = "INSTANT".equals(aura.mode) ? "INSTANT" : "CONTINUOUS";
+                screen.auraRadius = aura.radius;
+                screen.auraTargetMode = aura.targetMode != null && !aura.targetMode.isEmpty() ? aura.targetMode : "ALL";
+                screen.auraIntervalSeconds = Math.max(1, aura.intervalSeconds);
+                screen.auraEntityTypeIds = aura.entityTypeIds != null ? String.join(", ", aura.entityTypeIds) : "";
+                screen.auraEntityTags = aura.entityTags != null ? String.join(", ", aura.entityTags) : "";
+            }
+
+            @Override
+            public EffectEntry create(EffectEditScreen screen) {
+                AuraEffectEntry aura = new AuraEffectEntry();
+                aura.payloadType = "command".equals(screen.auraPayloadType) ? "command" : "potion";
+
+                if ("command".equals(aura.payloadType)) {
+                    CommandEffectEntry cmd = new CommandEffectEntry();
+                    cmd.trigger = CommandEffectEntry.Trigger.ACTIVATE;
+                    cmd.probability = 1.0;
+                    // 节奏由光环管，冷却留在 0 否则同一次广播里第二个目标就被挡掉
+                    cmd.cooldownSeconds = 0;
+                    String raw = screen.auraCommandsEdit != null ? screen.auraCommandsEdit.getValue() : screen.auraCommands;
+                    List<String> cmds = new ArrayList<>();
+                    for (String part : (raw == null ? "" : raw).split(";")) {
+                        String trimmed = part.trim();
+                        if (!trimmed.isEmpty()) cmds.add(trimmed);
+                    }
+                    cmd.commands = cmds;
+                    aura.payload = cmd;
+                } else {
+                    PotionEffectEntry pot = new PotionEffectEntry();
+                    pot.target = "SELF";
+                    if (screen.auraPotionIdEdit != null && !screen.auraPotionIdEdit.getValue().trim().isEmpty())
+                        pot.mobEffectId = screen.auraPotionIdEdit.getValue().trim();
+                    else if (screen.auraMobEffect != null) pot.mobEffectId = screen.auraMobEffect.toString();
+                    else pot.mobEffectId = "";
+                    try { pot.amplifier = Integer.parseInt(screen.auraAmplifierEdit.getValue().trim()); } catch (Exception ignored) {}
+                    // 时长与冷却由光环自管，这里只占位
+                    pot.durationSeconds = -1;
+                    pot.cooldownSeconds = 0;
+                    pot.showParticles = true;
+                    aura.payload = pot;
+                }
+
+                aura.mode = "INSTANT".equals(screen.auraMode) ? "INSTANT" : "CONTINUOUS";
+                try { aura.radius = Double.parseDouble(screen.auraRadiusEdit.getValue().trim()); } catch (Exception ignored) {}
+                aura.targetMode = screen.auraTargetMode != null ? screen.auraTargetMode : "ALL";
+                if (screen.auraIntervalEdit != null)
+                    try { aura.intervalSeconds = Math.max(1, Integer.parseInt(screen.auraIntervalEdit.getValue().trim())); }
+                    catch (Exception ignored) {}
+                aura.entityTypeIds = parseIdList(screen.auraEntityTypeIdsEdit != null
+                        ? screen.auraEntityTypeIdsEdit.getValue() : screen.auraEntityTypeIds);
+                aura.entityTags = parseIdList(screen.auraEntityTagsEdit != null
+                        ? screen.auraEntityTagsEdit.getValue() : screen.auraEntityTags);
+                return aura;
             }
         });
 

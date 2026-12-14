@@ -92,6 +92,18 @@ public class PotionEffectEntry extends EffectEntry {
         }
     }
 
+    // 被光环等容器内嵌时用：只留效果名和等级，不带 [自身]、时长这些由容器决定的字眼
+    @Override
+    public String getShortDisplayText() {
+        if (mobEffectId == null || mobEffectId.isEmpty()) return "";
+        ResourceLocation rl = ResourceLocation.tryParse(mobEffectId);
+        MobEffect effect = rl == null ? null : ForgeRegistries.MOB_EFFECTS.getValue(rl);
+        String name = effect != null
+                ? Component.translatable(effect.getDescriptionId()).getString()
+                : mobEffectId;
+        return Component.translatable("visual_set_edit.gui.effect.potion.display", name, amplifier + 1).getString();
+    }
+
     @Override
     public String getDisplayText() {
         MobEffect effect = ForgeRegistries.MOB_EFFECTS.getValue(new ResourceLocation(mobEffectId));

@@ -287,6 +287,7 @@ public class SetEventHandler {
             ensureAllPermanentEffectsApplied(entity);
             ensureAllPermanentAttributes(entity);
             processTimedPotionEffects(entity);
+            processAuras(entity);
             processRepeatingCommands(entity);
             processDynamicAttributes(entity);
             processTimedAttributes(entity);
@@ -617,6 +618,14 @@ public class SetEventHandler {
                         && pot.durationSeconds != -1) {
                     pot.apply(entity);
                 }
+            }
+        }
+    }
+
+    private void processAuras(LivingEntity entity) {
+        for (ActiveSetTracker.ActivePhase active : ActiveSetTracker.getActivePhases(entity)) {
+            for (EffectEntry entry : active.phase().effects) {
+                if (entry instanceof AuraEffectEntry aura) aura.update(entity, 20);
             }
         }
     }
