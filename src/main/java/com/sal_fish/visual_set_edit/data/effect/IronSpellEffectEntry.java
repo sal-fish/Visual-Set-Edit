@@ -1,0 +1,37 @@
+package com.sal_fish.visual_set_edit.data.effect;
+
+import com.google.gson.annotations.Expose;
+import io.redspace.ironsspellbooks.api.registry.SpellRegistry;
+import io.redspace.ironsspellbooks.api.spells.AbstractSpell;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.LivingEntity;
+
+public class IronSpellEffectEntry extends EffectEntry {
+    @Expose public String spellId;
+    @Expose public int spellLevel = 1;
+
+    public IronSpellEffectEntry() { this.type = "iron_spell"; }
+
+    @Override
+    public void apply(LivingEntity entity) {}
+
+    @Override
+    public void remove(LivingEntity entity) {}
+
+    @Override
+    public String getDisplayText() {
+        if (spellId != null && !spellId.isEmpty()) {
+            ResourceLocation rl = ResourceLocation.tryParse(spellId);
+            if (rl != null) {
+                AbstractSpell spell = SpellRegistry.REGISTRY.get(rl);
+                if (spell != null) {
+                    return Component.translatable("visual_set_edit.gui.effect.iron_spell.display",
+                            Component.translatable(spell.getComponentId()).getString(),
+                            spellLevel).getString();
+                }
+            }
+        }
+        return Component.translatable("visual_set_edit.gui.effect.iron_spell.display", spellId, spellLevel).getString();
+    }
+}
